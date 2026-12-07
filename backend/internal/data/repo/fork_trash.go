@@ -347,8 +347,23 @@ func (r *TrashRepository) Restore(ctx context.Context, gid, trashID uuid.UUID) (
 	if err := freeAssetIDs(ctx, tx, gid, entities); err != nil {
 		return uuid.Nil, err
 	}
+	// Location overrides inside the subtree can point at an entity inserted
+	// later (depth order only puts parents first): insert without them, then
+	// link them up, like the attachment thumbnails below.
+	locOf := map[string]any{}
+	for _, e := range entities {
+		if v := e["entity_location_entities"]; v != nil && inTree[fmt.Sprint(v)] {
+			locOf[fmt.Sprint(e["id"])] = v
+			e["entity_location_entities"] = nil
+		}
+	}
 	if err := insertRows(ctx, tx, "entities", entities); err != nil {
 		return uuid.Nil, err
+	}
+	for id, loc := range locOf {
+		if _, err := tx.ExecContext(ctx, "UPDATE entities SET entity_location_entities = $1 WHERE id = $2", loc, id); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	if err := insertRows(ctx, tx, "entity_fields", p.Tables["entity_fields"]); err != nil {
 		return uuid.Nil, err
@@ -456,6 +471,41 @@ func (r *TrashRepository) expiredIDs(ctx context.Context, gid uuid.UUID) ([]uuid
 	return expired, rows.Err()
 }
 
+// PurgeExpiredAll removes expired entries of every group. Trash is otherwise
+// only cleaned up when its own group uses it, which a deleted group never does.
+func (r *TrashRepository) PurgeExpiredAll(ctx context.Context) error {
+	// Same lock as every other purge: a restore running in between could
+	// otherwise make a file live again just before it is deleted.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.ensureTable(ctx); err != nil {
+		return err
+	}
+	rows, err := r.db.Sql().QueryContext(ctx,
+		"SELECT DISTINCT group_id FROM trash_entries WHERE deleted_at < $1", time.Now().UTC().Add(-TrashRetention))
+	if err != nil {
+		return err
+	}
+	var groups []uuid.UUID
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			if u, err := uuid.Parse(id); err == nil {
+				groups = append(groups, u)
+			}
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, gid := range groups {
+		r.purgeExpired(ctx, gid)
+	}
+	return nil
+}
+
 func (r *TrashRepository) purgeExpired(ctx context.Context, gid uuid.UUID) {
 	expired, err := r.expiredIDs(ctx, gid)
 	if err != nil {
@@ -491,9 +541,7 @@ func (r *TrashRepository) deleteUnusedFiles(ctx context.Context, p trashPayload)
 		if err := r.db.Sql().QueryRowContext(ctx, "SELECT COUNT(*) FROM attachments WHERE path = $1", path).Scan(&n); err != nil || n > 0 {
 			continue
 		}
-		quoted, _ := json.Marshal(path)
-		if err := r.db.Sql().QueryRowContext(ctx, "SELECT COUNT(*) FROM trash_entries WHERE payload LIKE $1",
-			"%"+string(quoted)+"%").Scan(&n); err != nil || n > 0 {
+		if r.attachments.inTrash(ctx, path) {
 			continue
 		}
 		if bucket == nil {
@@ -776,4 +824,30 @@ func decodePayload(raw string) (trashPayload, error) {
 		}
 	}
 	return p, nil
+}
+
+// inTrash reports whether a trash entry still holds an attachment using the
+// file at path. When in doubt (the check failed) the file counts as used.
+func (r *AttachmentRepo) inTrash(ctx context.Context, path string) bool {
+	c := r.root
+	if c == nil {
+		c = r.db
+	}
+	quoted, _ := json.Marshal(path)
+	// Explicit escape character: Postgres treats a backslash (which JSON
+	// doubles) as LIKE's default escape.
+	needle := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(string(quoted))
+	var n int
+	err := c.Sql().QueryRowContext(ctx, "SELECT COUNT(*) FROM trash_entries WHERE payload LIKE $1 ESCAPE '!'",
+		"%"+needle+"%").Scan(&n)
+	if err != nil {
+		// No trash table yet: nothing was ever moved to the trash.
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "no such table") || strings.Contains(msg, "does not exist") {
+			return false
+		}
+		log.Warn().Err(err).Msg("trash: could not check for files in the trash, keeping the file")
+		return true
+	}
+	return n > 0
 }

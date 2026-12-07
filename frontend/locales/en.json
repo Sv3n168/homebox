@@ -269,6 +269,8 @@
             }
         },
         "global": {
+            "load_failed": "Couldn't load this. Check the connection and try again.",
+            "retry": "Try again",
             "copy_text": {
                 "continue": "Continue",
                 "documentation": "documentation",
@@ -1370,6 +1372,7 @@
         "months": "{n, plural, =1 {1 month} other {{n} months}}",
         "not_configured": "No backup container set up. See deploy/README.de.md.",
         "settings_hint": "Applies from the next nightly run. The 10 newest backups are always kept, even when older.",
+        "settings_locked": "The schedule applies to the whole server. It can only be changed while registration is closed (HBOX_OPTIONS_ALLOW_REGISTRATION=false).",
         "title": "Encrypted backup to OneDrive",
         "toast": {
             "save_failed": "Could not save the settings",

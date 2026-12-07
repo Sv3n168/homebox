@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -59,9 +61,23 @@ func TestSnapshotBeforeMigrations(t *testing.T) {
 	require.Equal(t, 42, x)
 	_ = copyDB.Close()
 
+	// The migration failed and the container restarts: same state, no second copy.
+	snapshotBeforeMigrations(db, "sqlite3", migs)
+	require.Len(t, copies(), 1, "restart before the migration got through")
+
+	// Retried weeks later (after a rollback, say): that copy misses everything
+	// since, so a new one is made.
+	old := copies()[0]
+	aged := filepath.Join(filepath.Dir(old), "homebox-20200101-000000"+old[strings.LastIndex(old, "-a"):])
+	require.NoError(t, os.Rename(old, aged))
+	monthAgo := time.Now().Add(-30 * 24 * time.Hour)
+	require.NoError(t, os.Chtimes(aged, monthAgo, monthAgo))
+	snapshotBeforeMigrations(db, "sqlite3", migs)
+	require.Len(t, copies(), 2, "an old copy of the same state is not reused")
+
 	migrate(20251201000000)
 	snapshotBeforeMigrations(db, "sqlite3", migs)
-	require.Len(t, copies(), 1, "no copy once the migration is applied")
+	require.Len(t, copies(), 2, "no copy once the migration is applied")
 
 	// Only the newest copies are kept.
 	for _, name := range []string{"homebox-20200101-000000.db", "homebox-20200102-000000.db", "homebox-20200103-000000.db"} {

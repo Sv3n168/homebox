@@ -54,7 +54,10 @@ import (
 // AttachmentRepo is a repository for Attachments table that links Items to their
 // associated files while also specifying the type of the attachment.
 type AttachmentRepo struct {
-	db         *ent.Client
+	db *ent.Client
+	// Fork: the non-transactional client. db is swapped for a transaction's
+	// client in GroupDelete, and raw SQL (Sql()) only works on this one.
+	root       *ent.Client
 	storage    config.Storage
 	pubSubConn string
 	thumbnail  config.Thumbnail
@@ -570,7 +573,10 @@ func (r *AttachmentRepo) Delete(ctx context.Context, gid uuid.UUID, id uuid.UUID
 	if err != nil {
 		return err
 	}
-	// If this is the last attachment for this path, delete the file
+	// If this is the last attachment for this path, delete the file.
+	// Fork: rows always go, but a file a trash entry still uses (a duplicate
+	// of a trashed item shares its files) stays; purging that entry deletes
+	// the file later.
 	if len(all) == 1 {
 		// Only follow the thumbnail edge to a row whose blob lives under this
 		// group's prefix. The attachment_thumbnail FK is id-only, so a row
@@ -603,14 +609,16 @@ func (r *AttachmentRepo) Delete(ctx context.Context, gid uuid.UUID, id uuid.UUID
 			}
 		}
 		if thumb != nil {
-			thumbBucket, err := blob.OpenBucket(ctx, r.GetConnString())
-			if err != nil {
-				log.Err(err).Msg("failed to open bucket for thumbnail deletion")
-				return err
-			}
-			err = thumbBucket.Delete(ctx, r.fullPath(thumb.Path))
-			if err != nil {
-				return err
+			if !r.inTrash(ctx, thumb.Path) {
+				thumbBucket, err := blob.OpenBucket(ctx, r.GetConnString())
+				if err != nil {
+					log.Err(err).Msg("failed to open bucket for thumbnail deletion")
+					return err
+				}
+				err = thumbBucket.Delete(ctx, r.fullPath(thumb.Path))
+				if err != nil {
+					return err
+				}
 			}
 			_ = doc.Update().SetNillableThumbnailID(nil).SaveX(ctx)
 			_ = thumb.Update().SetNillableThumbnailID(nil).SaveX(ctx)
@@ -619,20 +627,22 @@ func (r *AttachmentRepo) Delete(ctx context.Context, gid uuid.UUID, id uuid.UUID
 				return err
 			}
 		}
-		bucket, err := blob.OpenBucket(ctx, r.GetConnString())
-		if err != nil {
-			log.Err(err).Msg("failed to open bucket")
-			return err
-		}
-		defer func(bucket *blob.Bucket) {
-			err := bucket.Close()
+		if !r.inTrash(ctx, doc.Path) {
+			bucket, err := blob.OpenBucket(ctx, r.GetConnString())
 			if err != nil {
-				log.Err(err).Msg("failed to close bucket")
+				log.Err(err).Msg("failed to open bucket")
+				return err
 			}
-		}(bucket)
-		err = bucket.Delete(ctx, r.fullPath(doc.Path))
-		if err != nil {
-			return err
+			defer func(bucket *blob.Bucket) {
+				err := bucket.Close()
+				if err != nil {
+					log.Err(err).Msg("failed to close bucket")
+				}
+			}(bucket)
+			err = bucket.Delete(ctx, r.fullPath(doc.Path))
+			if err != nil {
+				return err
+			}
 		}
 	}
 

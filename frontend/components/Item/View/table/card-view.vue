@@ -10,6 +10,7 @@
   import MdiFolderMoveOutline from "~icons/mdi/folder-move-outline";
   import MdiClose from "~icons/mdi/close";
   import { Button } from "@/components/ui/button";
+  import { subtreeIds } from "~~/composables/use-location-helpers";
 
   const preferences = useViewPreferences();
 
@@ -29,7 +30,9 @@
   const emit = defineEmits<{ (e: "refresh"): void }>();
   async function moveSelected() {
     const items = props.table.getSelectedRowModel().rows.map(r => r.original);
-    const box = await pick({ title: t("move.title_many", { count: items.length }), scan: false });
+    // A selected location can't go into itself or below itself.
+    const exclude = subtreeIds(items.map(i => i.id));
+    const box = await pick({ title: t("move.title_many", { count: items.length }), scan: false, exclude });
     if (box && (await move(items, box)) > 0) {
       props.table.resetRowSelection();
       emit("refresh");

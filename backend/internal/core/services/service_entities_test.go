@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/sysadminsmedia/homebox/backend/internal/data/repo"
 )
 
 // TestEntityService_CsvImport_AssetIDIdempotent verifies that re-importing the
@@ -73,4 +74,28 @@ func TestEntityService_CsvImport_AssetIDAutoIncrement(t *testing.T) {
 	require.False(t, a.AssetID.Nil())
 	require.False(t, b.AssetID.Nil())
 	require.NotEqual(t, a.AssetID, b.AssetID, "distinct new items must get distinct asset IDs")
+}
+
+// Fork: the CSV carries no lending; re-importing must not mark a lent item as returned.
+func TestEntityService_CsvImport_KeepsLending(t *testing.T) {
+	ctx := context.Background()
+	grp, err := tRepos.Groups.GroupCreate(ctx, "csv-lending-"+fk.Str(4), uuid.Nil)
+	require.NoError(t, err)
+	csv := "HB.import_ref,HB.location,HB.name,HB.quantity\n" +
+		"ref-1,Loc A,Bohrmaschine,1\n"
+	_, err = tSvc.Entities.CsvImport(ctx, grp.ID, strings.NewReader(csv))
+	require.NoError(t, err)
+	item, err := tRepos.Entities.GetByRef(ctx, grp.ID, "ref-1")
+	require.NoError(t, err)
+	require.NoError(t, tRepos.Entities.Patch(ctx, grp.ID, item.ID, repo.EntityPatch{
+		ID:      item.ID,
+		Lending: &repo.EntityLending{LentTo: "Nachbar"},
+	}))
+
+	_, err = tSvc.Entities.CsvImport(ctx, grp.ID, strings.NewReader(csv))
+	require.NoError(t, err)
+
+	after, err := tRepos.Entities.GetOneByGroup(ctx, grp.ID, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Nachbar", after.LentTo)
 }

@@ -265,3 +265,106 @@ func queryPairs(t *testing.T, db *sql.DB, query string, args ...any) [][2]string
 	require.NoError(t, rows.Err())
 	return out
 }
+
+// A location override inside the subtree pointing deeper than the item itself
+// used to break the restore (foreign key checked before the target existed).
+func TestTrash_RestoreOverrideToDeeperLocation(t *testing.T) {
+	ctx := context.Background()
+	locET := useContainerEntityType(t)
+	itemET := useItemEntityType(t)
+	l, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "L", EntityTypeID: locET.ID})
+	require.NoError(t, err)
+	x, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "X", EntityTypeID: itemET.ID, ParentID: l.ID})
+	require.NoError(t, err)
+	s, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "S", EntityTypeID: locET.ID, ParentID: l.ID})
+	require.NoError(t, err)
+	s2, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "S2", EntityTypeID: locET.ID, ParentID: s.ID})
+	require.NoError(t, err)
+	z, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "Z", EntityTypeID: locET.ID, ParentID: s2.ID})
+	require.NoError(t, err)
+	y, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "Y", EntityTypeID: itemET.ID, ParentID: x.ID, LocationID: z.ID})
+	require.NoError(t, err)
+
+	e, err := tRepos.Trash.MoveToTrash(ctx, tGroup.ID, l.ID)
+	require.NoError(t, err)
+	_, err = tRepos.Trash.Restore(ctx, tGroup.ID, e.ID)
+	require.NoError(t, err)
+
+	got, err := tRepos.Entities.GetOneByGroup(ctx, tGroup.ID, y.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.LocationID)
+	assert.Equal(t, z.ID, *got.LocationID)
+}
+
+// Deleting the attachment of a duplicate must keep the file its trashed
+// original still needs.
+func TestTrash_LiveDeleteKeepsTrashedFile(t *testing.T) {
+	ctx := context.Background()
+	itemET := useItemEntityType(t)
+	orig, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "A " + fk.Str(5), EntityTypeID: itemET.ID})
+	require.NoError(t, err)
+	photo, err := tRepos.Attachments.Create(ctx, orig.ID,
+		ItemCreateAttachment{Title: "Foto", Content: strings.NewReader("jpeg")}, attachment.TypePhoto, true)
+	require.NoError(t, err)
+	dup, err := tRepos.Entities.Duplicate(ctx, tGroup.ID, orig.ID, DuplicateOptions{CopyAttachments: true})
+	require.NoError(t, err)
+	_, err = tRepos.Trash.MoveToTrash(ctx, tGroup.ID, orig.ID)
+	require.NoError(t, err)
+	dupOut, err := tRepos.Entities.GetOneByGroup(ctx, tGroup.ID, dup.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, dupOut.Attachments)
+	require.NoError(t, tRepos.Attachments.Delete(ctx, tGroup.ID, dupOut.Attachments[0].ID))
+
+	b, err := blob.OpenBucket(ctx, tRepos.Attachments.GetConnString())
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	ok, err := b.Exists(ctx, tRepos.Attachments.fullPath(photo.Path))
+	require.NoError(t, err)
+	assert.True(t, ok, "file still needed by the trashed original")
+}
+
+// Expired entries of a group nobody opens anymore (deleted group) are purged too.
+func TestTrash_PurgeExpiredAll(t *testing.T) {
+	ctx := context.Background()
+	itemET := useItemEntityType(t)
+	item, err := tRepos.Entities.Create(ctx, tGroup.ID, EntityCreate{Name: "Alt", EntityTypeID: itemET.ID})
+	require.NoError(t, err)
+	entry, err := tRepos.Trash.MoveToTrash(ctx, tGroup.ID, item.ID)
+	require.NoError(t, err)
+	gone := uuid.New().String()
+	_, err = tClient.Sql().ExecContext(ctx, "UPDATE trash_entries SET deleted_at = $1, group_id = $2 WHERE id = $3",
+		time.Now().UTC().Add(-TrashRetention-time.Hour), gone, entry.ID.String())
+	require.NoError(t, err)
+
+	require.NoError(t, tRepos.Trash.PurgeExpiredAll(ctx))
+
+	var n int
+	require.NoError(t, tClient.Sql().QueryRowContext(ctx, "SELECT COUNT(*) FROM trash_entries WHERE id = $1",
+		entry.ID.String()).Scan(&n))
+	assert.Equal(t, 0, n)
+}
+
+// GroupDelete runs attachment deletes on a transaction client; the trash
+// check must not use raw SQL on that client (it panicked).
+func TestTrash_GroupDeleteWithAttachment(t *testing.T) {
+	ctx := context.Background()
+	g, err := tRepos.Groups.GroupCreate(ctx, "del-"+fk.Str(5), uuid.Nil)
+	require.NoError(t, err)
+	et, err := tRepos.EntityTypes.GetDefault(ctx, g.ID, false)
+	require.NoError(t, err)
+	item, err := tRepos.Entities.Create(ctx, g.ID, EntityCreate{Name: "Mit Foto", EntityTypeID: et.ID})
+	require.NoError(t, err)
+	photo, err := tRepos.Attachments.Create(ctx, item.ID,
+		ItemCreateAttachment{Title: "Foto", Content: strings.NewReader("jpeg " + fk.Str(10))}, attachment.TypePhoto, true)
+	require.NoError(t, err)
+
+	_, err = tRepos.Groups.GroupDelete(ctx, g.ID)
+	require.NoError(t, err)
+
+	b, err := blob.OpenBucket(ctx, tRepos.Attachments.GetConnString())
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	ok, err := b.Exists(ctx, tRepos.Attachments.fullPath(photo.Path))
+	require.NoError(t, err)
+	assert.False(t, ok, "file of the deleted group is gone")
+}

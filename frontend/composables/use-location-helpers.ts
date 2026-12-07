@@ -74,3 +74,23 @@ export function useFlatLocations(excludeSubtreeForLocation?: EntitySummary): Ref
     return flatTree(filteredTree);
   });
 }
+
+/**
+ * Fork: ids of the given locations plus everything below them. A location
+ * must not be moved into its own subtree, so the box picker excludes these.
+ * Falls back to just the roots when the tree is not loaded yet; the backend
+ * rejects the cycle either way.
+ */
+export function subtreeIds(roots: string[]): string[] {
+  const tree = useLocationStore().tree;
+  const out = new Set(roots);
+  function walk(items: TreeItem[] | undefined, inside: boolean) {
+    for (const item of items ?? []) {
+      const hit = inside || out.has(item.id);
+      if (hit) out.add(item.id);
+      walk(item.children, hit);
+    }
+  }
+  walk(tree ?? [], false);
+  return [...out];
+}

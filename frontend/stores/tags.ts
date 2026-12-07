@@ -24,7 +24,13 @@ export const useTagStore = defineStore("tags", {
       }
 
       if (this.refreshAllTagsPromise === null) {
-        this.refreshAllTagsPromise = this.refresh().then(() => {});
+        // Fork: forget a failed load so the next call tries again instead of
+        // reporting "no tags" for the rest of the session.
+        this.refreshAllTagsPromise = this.refresh()
+          .then(() => {})
+          .finally(() => {
+            if (this.allTags === null) this.refreshAllTagsPromise = null;
+          });
       }
       await this.refreshAllTagsPromise;
     },

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import BaseLoadError from "@/components/Base/LoadError.vue";
   // Fork: everything that is lent out, with return / change and "lend something".
   import { useI18n } from "vue-i18n";
   import type { EntityOut, EntitySummary } from "~~/lib/api/types/data-contracts";
@@ -25,9 +26,14 @@
   const { markReturned } = useLending();
   const { openDialog } = useDialog();
 
-  const { data, refresh, pending } = useAsyncData("lending-page", async () => {
+  const {
+    data,
+    refresh,
+    pending,
+    error: loadError,
+  } = useAsyncData("lending-page", async () => {
     const { data, error } = await api.items.getAll({ onlyLent: true, page: -1, pageSize: -1 });
-    if (error) return [] as EntitySummary[];
+    if (error) throw error;
     return data.items;
   });
 
@@ -153,6 +159,8 @@
     </div>
 
     <p v-if="pending && !data" class="text-muted-foreground">{{ $t("global.loading") }}</p>
+
+    <BaseLoadError v-else-if="loadError" @retry="refresh()" />
 
     <Card
       v-else-if="lent.length === 0"

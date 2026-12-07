@@ -11,6 +11,17 @@ export type CollectionSummary = {
 const collections = ref<CollectionSummary[]>([]);
 const selectedId = ref<string | null>(null);
 const refreshing = ref(false);
+// Bumped on reset: a load started before logout must not fill in the previous
+// user's collections afterwards.
+let generation = 0;
+
+/** Fork: forget the collection list and selection, e.g. on logout. */
+export function resetCollections() {
+  generation++;
+  collections.value = [];
+  selectedId.value = null;
+  refreshing.value = false;
+}
 
 export const useCollections = () => {
   const load = async (opts: { force?: boolean } = {}) => {
@@ -28,6 +39,7 @@ export const useCollections = () => {
       return;
     }
     refreshing.value = true;
+    const gen = generation;
     console.debug("[useCollections] Starting load");
 
     try {
@@ -49,6 +61,7 @@ export const useCollections = () => {
         ? (allGroups as Array<{ id: string; name: string }>).map(g => ({ id: g.id, name: g.name }))
         : [];
 
+      if (gen !== generation) return;
       collections.value = available;
       console.debug("[useCollections] Collections loaded", {
         count: collections.value.length,
@@ -93,7 +106,7 @@ export const useCollections = () => {
     } catch (e) {
       console.error("[useCollections] Error loading collections:", e);
     } finally {
-      refreshing.value = false;
+      if (gen === generation) refreshing.value = false;
       console.debug("[useCollections] Load complete", { selectedId: selectedId.value });
     }
   };

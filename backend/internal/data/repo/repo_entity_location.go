@@ -129,3 +129,30 @@ func clearChildLocationOverrides(ctx context.Context, c *ent.EntityClient, gid, 
 func locationOrParentColumn(table string) string {
 	return "COALESCE(" + table + ".entity_location_entities, " + table + ".entity_children)"
 }
+
+// assertNotOwnDescendant rejects moving subjectID under newParent when
+// newParent is subjectID itself or lies inside its subtree. Without this a
+// location moved below one of its own children forms a cycle and the whole
+// branch disappears from the tree.
+func assertNotOwnDescendant(ctx context.Context, c *ent.EntityClient, gid, subjectID, newParent uuid.UUID) error {
+	p := newParent
+	for steps := 0; p != uuid.Nil && steps < 1000; steps++ {
+		if p == subjectID {
+			return validate.NewFieldErrors(
+				validate.NewFieldError("parentId", "an entity cannot be moved into itself or below itself"),
+			)
+		}
+		next, err := c.Query().
+			Where(entity.ID(p), entity.HasGroupWith(group.ID(gid))).
+			QueryParent().
+			OnlyID(ctx)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		p = next
+	}
+	return nil
+}

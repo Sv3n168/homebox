@@ -89,10 +89,20 @@
     return result.sort((a, b) => (a.checked ?? "").localeCompare(b.checked ?? "") || a.name.localeCompare(b.name));
   }
 
+  const viewPrefs = useViewPreferences();
+  function cacheGid(): string | null {
+    return viewPrefs.value.collectionId ?? null;
+  }
+
   function readCache(): Due[] | null {
     try {
-      const c = JSON.parse(sessionStorage.getItem(CHECK_REMINDER_CACHE) ?? "null") as { at: number; due: Due[] } | null;
-      return c && Date.now() - c.at < CACHE_MS ? c.due : null;
+      const c = JSON.parse(sessionStorage.getItem(CHECK_REMINDER_CACHE) ?? "null") as {
+        at: number;
+        gid?: string | null;
+        due: Due[];
+      } | null;
+      // Fork: only valid for the collection it was computed in.
+      return c && c.gid === cacheGid() && Date.now() - c.at < CACHE_MS ? c.due : null;
     } catch {
       return null;
     }
@@ -100,7 +110,7 @@
 
   function writeCache() {
     try {
-      sessionStorage.setItem(CHECK_REMINDER_CACHE, JSON.stringify({ at: Date.now(), due: due.value }));
+      sessionStorage.setItem(CHECK_REMINDER_CACHE, JSON.stringify({ at: Date.now(), gid: cacheGid(), due: due.value }));
     } catch {
       // private mode: just recompute next time
     }

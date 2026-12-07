@@ -49,7 +49,12 @@ export const useLocationStore = defineStore("locations", {
       }
 
       if (this.refreshLocationsPromise === null) {
-        this.refreshLocationsPromise = this.refreshChildren().then(() => {});
+        // Fork: forget a failed load so the next call retries.
+        this.refreshLocationsPromise = this.refreshChildren()
+          .then(() => {})
+          .finally(() => {
+            if (this.Locations === null) this.refreshLocationsPromise = null;
+          });
       }
       await this.refreshLocationsPromise;
     },

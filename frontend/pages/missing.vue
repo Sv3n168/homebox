@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import BaseLoadError from "@/components/Base/LoadError.vue";
   // Fork: everything a box check flagged as missing (tag "Vermisst"), with
   // "found" / "found in …" right in the list.
   import { useI18n } from "vue-i18n";
@@ -19,12 +20,18 @@
   const missingTag = useMissingTag();
   const tagStore = useTagStore();
 
-  const { data, refresh, pending } = useAsyncData("missing-page", async () => {
+  const {
+    data,
+    refresh,
+    pending,
+    error: loadError,
+  } = useAsyncData("missing-page", async () => {
     await tagStore.ensureAllTagsFetched();
+    if (tagStore.allTags === null) throw new Error("tags not loaded");
     const id = missingTag.tag.value?.id;
     if (!id) return [] as EntitySummary[];
     const { data, error } = await api.items.getAll({ tags: [id], page: -1, pageSize: -1, orderBy: "name" });
-    if (error) return [] as EntitySummary[];
+    if (error) throw error;
     return data.items;
   });
 
@@ -44,6 +51,8 @@
     </header>
 
     <p v-if="pending && !data" class="text-muted-foreground">{{ $t("global.loading") }}</p>
+
+    <BaseLoadError v-else-if="loadError" @retry="refresh()" />
 
     <Card
       v-else-if="items.length === 0"

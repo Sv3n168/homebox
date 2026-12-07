@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import BaseLoadError from "@/components/Base/LoadError.vue";
   import { useI18n } from "vue-i18n";
   import { toast } from "@/components/ui/sonner";
   import type { EntitySummary } from "~~/lib/api/types/data-contracts";
@@ -19,12 +20,13 @@
   useHead({ title: "HomeBox | " + t("sort.title") });
 
   const api = useUserApi();
-  const { inbox, create } = useInbox();
+  const { inbox, create, status: inboxStatus, reload: reloadInbox } = useInbox();
   const { pick } = useBoxPicker();
   const { move } = useMove();
 
   const items = ref<EntitySummary[]>([]);
   const loading = ref(true);
+  const loadFailed = ref(false);
   const creating = ref(false);
 
   async function load() {
@@ -35,9 +37,12 @@
       return;
     }
     loading.value = true;
+    loadFailed.value = false;
     const { data, error } = await api.items.getAll({ parentIds: [box.id], page: -1, pageSize: -1, orderBy: "name" });
     loading.value = false;
     if (error) {
+      // Fork: don't present a failed load as "everything sorted".
+      loadFailed.value = true;
       toast.error(t("sort.toast.load_failed"));
       return;
     }
@@ -71,7 +76,11 @@
       <p class="text-sm text-muted-foreground">{{ $t("sort.intro") }}</p>
     </header>
 
-    <Card v-if="!inbox" class="flex flex-col items-center gap-3 p-8 text-center" data-testid="sort-no-inbox">
+    <p v-if="!inbox && inboxStatus === 'loading'" class="text-muted-foreground">{{ $t("global.loading") }}</p>
+
+    <BaseLoadError v-else-if="!inbox && inboxStatus === 'failed'" @retry="reloadInbox()" />
+
+    <Card v-else-if="!inbox" class="flex flex-col items-center gap-3 p-8 text-center" data-testid="sort-no-inbox">
       <MdiInboxArrowDown class="size-12 text-muted-foreground" />
       <p>{{ $t("sort.no_inbox") }}</p>
       <Button :disabled="creating" data-testid="sort-create-inbox" @click="createInbox">
@@ -80,6 +89,8 @@
     </Card>
 
     <p v-else-if="loading" class="text-muted-foreground">{{ $t("global.loading") }}</p>
+
+    <BaseLoadError v-else-if="loadFailed" @retry="load()" />
 
     <Card
       v-else-if="items.length === 0"

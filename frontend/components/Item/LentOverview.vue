@@ -1,5 +1,9 @@
 <template>
-  <section v-if="lentItems.length > 0" data-testid="lent-overview">
+  <section v-if="loadError" data-testid="lent-overview-error">
+    <Subtitle>{{ $t("items.lending.overview_title") }}</Subtitle>
+    <BaseLoadError @retry="refresh()" />
+  </section>
+  <section v-else-if="lentItems.length > 0" data-testid="lent-overview">
     <Subtitle>
       <button
         type="button"
@@ -51,7 +55,7 @@
 </template>
 
 <script setup lang="ts">
-  import type { EntitySummary } from "~~/lib/api/types/data-contracts";
+  import BaseLoadError from "@/components/Base/LoadError.vue";
   import MdiHandExtended from "~icons/mdi/hand-extended";
   import MdiKeyboardReturn from "~icons/mdi/keyboard-return";
   import MdiChevronDown from "~icons/mdi/chevron-down";
@@ -67,9 +71,13 @@
   // Remembered per device, like the quick statistics.
   const collapsed = useLocalStorage("homebox/home/lent-overview-collapsed", false);
 
-  const { data, refresh } = useAsyncData("lent-items", async () => {
+  const {
+    data,
+    refresh,
+    error: loadError,
+  } = useAsyncData("lent-items", async () => {
     const { data, error } = await api.items.getAll({ onlyLent: true, page: -1, pageSize: -1 });
-    if (error) return [] as EntitySummary[];
+    if (error) throw error;
     return data.items;
   });
 
