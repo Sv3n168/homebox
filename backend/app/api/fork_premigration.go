@@ -30,6 +30,8 @@ import (
 const (
 	preMigrationDir  = ".pre-migration"
 	preMigrationKeep = 3
+	// How long a copy of the same schema state is reused instead of a new one.
+	preMigrationReuse = 6 * time.Hour
 )
 
 func snapshotBeforeMigrations(db *sql.DB, driver string, migrationsFs fs.FS) {
@@ -56,9 +58,15 @@ func snapshotBeforeMigrations(db *sql.DB, driver string, migrationsFs fs.FS) {
 		return
 	}
 	state := fmt.Sprintf("-a%d.db", applied)
+	// A restart loop on a failing migration copies the same state again and
+	// again; a recent copy of it is enough. An older one (say the upgrade is
+	// retried weeks after a rollback) misses everything since, so copy anew.
 	if same, _ := filepath.Glob(filepath.Join(dir, "homebox-*"+state)); len(same) > 0 {
-		log.Info().Str("file", same[len(same)-1]).Msg("pre-migration copy of this state exists already, none made")
-		return
+		newest := same[len(same)-1]
+		if st, err := os.Stat(newest); err == nil && time.Since(st.ModTime()) < preMigrationReuse {
+			log.Info().Str("file", newest).Msg("recent pre-migration copy of this state exists already, none made")
+			return
+		}
 	}
 	target := filepath.Join(dir, "homebox-"+time.Now().UTC().Format("20060102-150405")+state)
 	if _, err := db.Exec("VACUUM INTO " + sqliteString(target)); err != nil {

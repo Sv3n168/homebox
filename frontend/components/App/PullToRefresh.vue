@@ -30,7 +30,8 @@
   const route = useRoute();
   // Fork: refreshNuxtData() reloads the page's data and would overwrite what
   // has been typed into a form, so forms don't get pull-to-refresh at all.
-  const FORM_ROUTE = /\/(edit|check)\/?$/;
+  const FORM_ROUTE =
+    /(\/(edit|check)\/?$)|^\/(profile|collection|template|label-templates|reports|scanner-ar|tag-assistant)(\/|$)/;
 
   function onStart(e: TouchEvent) {
     // Only from the very top, and not while a dialog or sheet is open.

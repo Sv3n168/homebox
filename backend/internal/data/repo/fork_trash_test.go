@@ -343,3 +343,28 @@ func TestTrash_PurgeExpiredAll(t *testing.T) {
 		entry.ID.String()).Scan(&n))
 	assert.Equal(t, 0, n)
 }
+
+// GroupDelete runs attachment deletes on a transaction client; the trash
+// check must not use raw SQL on that client (it panicked).
+func TestTrash_GroupDeleteWithAttachment(t *testing.T) {
+	ctx := context.Background()
+	g, err := tRepos.Groups.GroupCreate(ctx, "del-"+fk.Str(5), uuid.Nil)
+	require.NoError(t, err)
+	et, err := tRepos.EntityTypes.GetDefault(ctx, g.ID, false)
+	require.NoError(t, err)
+	item, err := tRepos.Entities.Create(ctx, g.ID, EntityCreate{Name: "Mit Foto", EntityTypeID: et.ID})
+	require.NoError(t, err)
+	photo, err := tRepos.Attachments.Create(ctx, item.ID,
+		ItemCreateAttachment{Title: "Foto", Content: strings.NewReader("jpeg " + fk.Str(10))}, attachment.TypePhoto, true)
+	require.NoError(t, err)
+
+	_, err = tRepos.Groups.GroupDelete(ctx, g.ID)
+	require.NoError(t, err)
+
+	b, err := blob.OpenBucket(ctx, tRepos.Attachments.GetConnString())
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	ok, err := b.Exists(ctx, tRepos.Attachments.fullPath(photo.Path))
+	require.NoError(t, err)
+	assert.False(t, ok, "file of the deleted group is gone")
+}
