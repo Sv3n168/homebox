@@ -14,7 +14,7 @@
     </p>
     <div class="flex gap-2">
       <Button variant="outline" @click="goBack">{{ $t("offline.missing_back") }}</Button>
-      <Button @click="emit('retry')">{{ $t("offline.missing_retry") }}</Button>
+      <Button @click="retry">{{ $t("offline.missing_retry") }}</Button>
     </div>
   </div>
 </template>
@@ -23,9 +23,16 @@
   import MdiCloudOffOutline from "~icons/mdi/cloud-off-outline";
   import { Button } from "@/components/ui/button";
   import { offlineState } from "~~/lib/offline/state";
+  import { offlineHooks } from "~~/lib/offline/adapter";
 
   const emit = defineEmits<{ retry: [] }>();
   const router = useRouter();
+
+  // Ask the server first: while known offline a reload is answered from the device again.
+  async function retry() {
+    await offlineHooks.checkConnection();
+    emit("retry");
+  }
 
   function goBack() {
     if (window.history.length > 1) router.back();

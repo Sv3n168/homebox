@@ -74,13 +74,7 @@ export function rememberIdMapping(tempId: string, realId: string): void {
 }
 
 /** Answers about the signed-in account, the same whichever collection is open. */
-const ACCOUNT_PATHS = new Set([
-  `${API}/users/self`,
-  `${API}/users/self/settings`,
-  `${API}/groups/all`,
-  `${API}/currencies`,
-  `${API}/status`,
-]);
+const ACCOUNT_PATHS = new Set([`${API}/users/self`, `${API}/groups/all`, `${API}/currencies`, `${API}/status`]);
 
 export function tenantOf(headers: Record<string, string>): string {
   return headers["X-Tenant"] || "default";

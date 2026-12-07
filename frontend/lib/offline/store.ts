@@ -136,9 +136,8 @@ function forget(db: IDBDatabase) {
  * an aborted transaction (connection lost, quota) rejects instead of leaving
  * the caller waiting forever.
  */
-function run<T>(db: IDBDatabase, store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) {
+function run<T>(t: IDBTransaction, store: string, fn: (s: IDBObjectStore) => IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
-    const t = db.transaction(store, mode);
     let result: T;
     const req = fn(t.objectStore(store));
     req.onsuccess = () => (result = req.result);
@@ -153,20 +152,42 @@ function connectionLost(e: unknown): boolean {
   return e instanceof DOMException && (e.name === "InvalidStateError" || e.name === "UnknownError");
 }
 
-async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const db = await open();
+async function reopen(db: IDBDatabase): Promise<IDBDatabase> {
+  forget(db);
   try {
-    return await run(db, store, mode, fn);
+    db.close();
+  } catch {
+    // already closed
+  }
+  return open();
+}
+
+/**
+ * One transaction on one store. A connection the system closed is opened
+ * again once. After a transaction was started, only an idempotent write is
+ * tried again: a lost connection can be reported for a write that was in
+ * fact committed, and adding a queued write twice would create twice.
+ */
+async function tx<T>(
+  store: string,
+  mode: IDBTransactionMode,
+  fn: (s: IDBObjectStore) => IDBRequest<T>,
+  idempotent = true
+): Promise<T> {
+  let db = await open();
+  let t: IDBTransaction;
+  try {
+    t = db.transaction(store, mode);
   } catch (e) {
     if (!connectionLost(e)) throw e;
-    // An aborted transaction committed nothing, so trying again is safe.
-    forget(db);
-    try {
-      db.close();
-    } catch {
-      // already closed
-    }
-    return run(await open(), store, mode, fn);
+    db = await reopen(db); // nothing was sent: safe to try again
+    t = db.transaction(store, mode);
+  }
+  try {
+    return await run(t, store, fn);
+  } catch (e) {
+    if (!idempotent || !connectionLost(e)) throw e;
+    return run((await reopen(db)).transaction(store, mode), store, fn);
   }
 }
 
@@ -251,7 +272,7 @@ export function countOutbox(): Promise<number> {
 
 export async function addOutbox(entry: OutboxEntry): Promise<number> {
   if (outboxUser) entry.user = outboxUser;
-  return (await tx("outbox", "readwrite", s => s.add(entry))) as number;
+  return (await tx("outbox", "readwrite", s => s.add(entry), false)) as number;
 }
 
 export function putOutbox(entry: OutboxEntry): Promise<IDBValidKey> {

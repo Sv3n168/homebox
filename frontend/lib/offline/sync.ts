@@ -267,12 +267,12 @@ export async function flushOutbox(ctx?: SyncContext): Promise<FlushResult> {
           await fail("entity could not be created");
           continue;
         }
-        // A tag made offline that the server refused: without this the edit
-        // would wait for its id forever, invisible and never uploaded.
-        const refs = JSON.stringify(entry.body);
-        if ([...failedTempIds].some(id => refs.includes(id))) {
-          await fail("tag could not be created");
-          continue;
+        // A tag made offline that the server refused (shown as failed itself)
+        // is left out; the rest of the edit still goes up. Without this the
+        // edit would wait for its id forever, invisible and never uploaded.
+        if (entry.kind === "patch" && entry.body.tagIds?.some(id => failedTempIds.has(id))) {
+          entry.body = { ...entry.body, tagIds: entry.body.tagIds.filter(id => !failedTempIds.has(id)) };
+          await putOutbox(entry);
         }
         const url = withMappedIds(entry.url, map);
         const body = withMappedIds(entry.body, map);

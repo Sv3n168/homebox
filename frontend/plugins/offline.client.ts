@@ -45,9 +45,13 @@ export default defineNuxtPlugin(nuxtApp => {
     // Claimed now, so triggers while it runs do not start another one.
     nextSnapshotAt = Date.now() + SNAPSHOT_INTERVAL_MS;
     const before = offlineState.lastSnapshotAt;
+    const wasOnline = offlineState.online;
     await syncAll(context(), { snapshot });
     if (offlineState.lastSnapshotAt !== before && offlineState.lastError === null) {
       snapshotFailures = 0;
+    } else if (!wasOnline) {
+      // Tried while known offline: due again as soon as the server answers.
+      nextSnapshotAt = 0;
     } else {
       snapshotFailures++;
       const pause = Math.min(SNAPSHOT_INTERVAL_MS, RETRY_MIN_MS * 2 ** (snapshotFailures - 1));
@@ -90,9 +94,9 @@ export default defineNuxtPlugin(nuxtApp => {
     (now, before) => {
       if (now && !before) {
         rememberOnline(true);
-        // Send what was queued; a full download only when one is due, so a
-        // flapping connection does not start one each time.
-        sync();
+        // Send what was queued; a full download only when one is due (or the
+        // last one failed), so a flapping connection does not start one each time.
+        sync(snapshotFailures > 0);
         // Pages shown from the device copy load the current data again.
         refreshNuxtData();
       }

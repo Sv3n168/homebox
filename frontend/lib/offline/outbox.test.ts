@@ -146,7 +146,7 @@ describe("database connection", () => {
 });
 
 describe("a tag made offline that the server refuses", () => {
-  test("the edit using it is marked failed instead of waiting forever", async () => {
+  test("the edit using it goes up without it instead of waiting forever", async () => {
     const { store, sync } = await load();
     const tempId = "offline-11111111-1111-4111-8111-111111111111";
     await store.addOutbox({
@@ -158,7 +158,7 @@ describe("a tag made offline that the server refuses", () => {
       headers: {},
       queuedAt: new Date().toISOString(),
     });
-    await store.addOutbox({ ...patch("item1"), body: { id: "item1", tagIds: ["t-existing", tempId] } });
+    await store.addOutbox({ ...patch("item1"), body: { id: "item1", quantity: 3, tagIds: ["t-existing", tempId] } });
     fetchMock.mockImplementation((url, init) => {
       if (url.endsWith("/users/self")) return Promise.resolve(json(200, { item: { id: "anna" } }));
       if (url.endsWith("/tags") && !init?.method) return Promise.resolve(json(200, []));
@@ -168,12 +168,11 @@ describe("a tag made offline that the server refuses", () => {
 
     await sync.flushOutbox(ctx);
 
+    // The tag stays visible as failed; the edit went up with the rest.
     const left = await store.listOutbox();
-    expect(left.map(e => [e.kind, e.error])).toEqual([
-      ["tag", expect.stringContaining("422")],
-      ["patch", "tag could not be created"],
-    ]);
-    expect(fetchMock.mock.calls.some(c => c[1]?.method === "PATCH")).toBe(false);
+    expect(left.map(e => [e.kind, e.error])).toEqual([["tag", expect.stringContaining("422")]]);
+    const sent = fetchMock.mock.calls.find(c => c[1]?.method === "PATCH");
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ id: "item1", quantity: 3, tagIds: ["t-existing"] });
   });
 });
 
