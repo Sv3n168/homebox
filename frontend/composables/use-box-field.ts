@@ -24,7 +24,7 @@ export function useBoxField() {
         const got = await api.items.getLocation(entityId);
         // Answered from the device copy: writing that back whole could undo
         // newer changes on the server. Queue just this field instead.
-        if (answeredOffline(got)) return queue(entityId, name, value);
+        if (answeredOffline(got)) return await queue(entityId, name, value);
         if (!got.error && got.data) {
           const update = entityToUpdate(got.data);
           const fields = (update.fields ?? []).filter(f => f.name !== name);
@@ -39,7 +39,7 @@ export function useBoxField() {
           const res = await api.items.update(entityId, { ...update, fields });
           if (!res.error) return true;
           // Not sent (offline): setting one field again later is harmless.
-          if (answeredOffline(res)) return queue(entityId, name, value);
+          if (answeredOffline(res)) return await queue(entityId, name, value);
         }
       } catch {
         // The connection died during the request: queue below if offline now.

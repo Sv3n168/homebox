@@ -179,9 +179,17 @@
 
   async function finish() {
     saving.value = true;
-    const failed = await saveTags();
-    const stamped = await stampBox();
-    saving.value = false;
+    let failed: number;
+    let stamped: boolean;
+    try {
+      failed = await saveTags();
+      stamped = await stampBox();
+    } catch {
+      failed = -1;
+      stamped = false;
+    } finally {
+      saving.value = false;
+    }
     if (failed !== 0 || !stamped) {
       toast.error(t("box_check.toast.save_failed"));
       return;
@@ -201,6 +209,11 @@
   }
 
   onMounted(load);
+  // Signal back: load what failed without a tap.
+  watch(
+    () => offlineState.online,
+    on => on && loadError.value && load()
+  );
 </script>
 
 <template>

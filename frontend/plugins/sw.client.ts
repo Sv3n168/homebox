@@ -121,10 +121,14 @@ export default defineNuxtPlugin(nuxtApp => {
     hadController = !!sw.controller;
     refresh();
   });
-  useRouter().beforeEach(to => {
-    if (!replaced) return;
-    window.location.assign(to.fullPath);
-    return false;
+  // Only for a new page (not a filter or search change in the address), and
+  // the navigation is left pending rather than cancelled: cancelling a "back"
+  // makes the router step forward again, which can stop the full load.
+  const router = useRouter();
+  router.beforeEach((to, from) => {
+    if (!replaced || to.path === from.path) return;
+    window.location.assign(router.resolve(to).href);
+    return new Promise<never>(() => {});
   });
   refresh();
 
