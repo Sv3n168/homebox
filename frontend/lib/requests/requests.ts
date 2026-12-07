@@ -49,6 +49,14 @@ function jsonResponse(status: number, data: unknown): Response {
   });
 }
 
+/**
+ * The device answered instead of the server because it is offline (also when
+ * the data is missing there). Not for a sign-in the access proxy wants again.
+ */
+export function answeredOffline(r: Pick<TResponse<unknown>, "status" | "response">): boolean {
+  return r.response?.headers.get("X-Homebox-Offline") === "1" && r.status !== 401;
+}
+
 export class Requests {
   private offline?: OfflineHooks;
   private baseUrl: string;

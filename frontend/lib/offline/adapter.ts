@@ -73,6 +73,15 @@ export function rememberIdMapping(tempId: string, realId: string): void {
   idMap[tempId] = realId;
 }
 
+/** Answers about the signed-in account, the same whichever collection is open. */
+const ACCOUNT_PATHS = new Set([
+  `${API}/users/self`,
+  `${API}/users/self/settings`,
+  `${API}/groups/all`,
+  `${API}/currencies`,
+  `${API}/status`,
+]);
+
 export function tenantOf(headers: Record<string, string>): string {
   return headers["X-Tenant"] || "default";
 }
@@ -294,6 +303,13 @@ async function answerGet(req: OfflineRequest): Promise<OfflineAnswer | null> {
   const exact = await getResponse(tenant, req.url);
   if (exact !== undefined) {
     return { status: 200, data: exact };
+  }
+  // About the account, not a collection: stored on the first visit before a
+  // collection was picked ("default"), asked for with one on the next start.
+  // Without it the app cannot even tell who is signed in.
+  if (ACCOUNT_PATHS.has(path) && tenant !== "default") {
+    const data = await getResponse("default", req.url);
+    if (data !== undefined) return { status: 200, data };
   }
   return null;
 }

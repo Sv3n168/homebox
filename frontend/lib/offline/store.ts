@@ -101,7 +101,18 @@ function open(): Promise<IDBDatabase> {
         db.createObjectStore("outbox", { keyPath: "seq", autoIncrement: true });
         db.createObjectStore("meta");
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        // iOS closes the connection of a suspended home-screen app; another
+        // tab may upgrade the database. Open a fresh one on the next access.
+        db.onclose = () => forget(db);
+        db.onversionchange = () => {
+          db.close();
+          forget(db);
+        };
+        openDb = db;
+        resolve(db);
+      };
       req.onerror = () => {
         dbPromise = null;
         reject(req.error);
@@ -111,16 +122,52 @@ function open(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-function wrap<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+let openDb: IDBDatabase | null = null;
+
+function forget(db: IDBDatabase) {
+  if (openDb === db) {
+    openDb = null;
+    dbPromise = null;
+  }
+}
+
+/**
+ * Settles when the transaction does: a write counts once it is committed, and
+ * an aborted transaction (connection lost, quota) rejects instead of leaving
+ * the caller waiting forever.
+ */
+function run<T>(db: IDBDatabase, store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) {
+  return new Promise<T>((resolve, reject) => {
+    const t = db.transaction(store, mode);
+    let result: T;
+    const req = fn(t.objectStore(store));
+    req.onsuccess = () => (result = req.result);
+    t.oncomplete = () => resolve(result);
+    t.onerror = () => reject(t.error ?? req.error);
+    t.onabort = () => reject(t.error ?? req.error ?? new DOMException("transaction aborted", "AbortError"));
   });
+}
+
+/** The connection went away under us (iOS after suspension): worth one fresh try. */
+function connectionLost(e: unknown): boolean {
+  return e instanceof DOMException && (e.name === "InvalidStateError" || e.name === "UnknownError");
 }
 
 async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await open();
-  return wrap(fn(db.transaction(store, mode).objectStore(store)));
+  try {
+    return await run(db, store, mode, fn);
+  } catch (e) {
+    if (!connectionLost(e)) throw e;
+    // An aborted transaction committed nothing, so trying again is safe.
+    forget(db);
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+    return run(await open(), store, mode, fn);
+  }
 }
 
 const ENTITY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
