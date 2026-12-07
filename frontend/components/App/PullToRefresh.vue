@@ -27,10 +27,15 @@
   const { $offlineSync } = useNuxtApp();
 
   let startY: number | null = null;
+  const route = useRoute();
+  // Fork: refreshNuxtData() reloads the page's data and would overwrite what
+  // has been typed into a form, so forms don't get pull-to-refresh at all.
+  const FORM_ROUTE = /\/(edit|check)\/?$/;
 
   function onStart(e: TouchEvent) {
     // Only from the very top, and not while a dialog or sheet is open.
     if (window.scrollY > 0 || refreshing.value || document.querySelector("[role=dialog]")) return;
+    if (FORM_ROUTE.test(route.path)) return;
     startY = e.touches[0]?.clientY ?? null;
   }
 

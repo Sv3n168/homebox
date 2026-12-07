@@ -269,6 +269,8 @@
             }
         },
         "global": {
+            "load_failed": "Konnte nicht geladen werden. Verbindung prüfen und erneut versuchen.",
+            "retry": "Erneut versuchen",
             "copy_text": {
                 "continue": "Fortsetzen",
                 "documentation": "Dokumentation",
@@ -993,6 +995,7 @@
         "months": "{n, plural, =1 {1 Monat} other {{n} Monaten}}",
         "not_configured": "Kein Backup-Container eingerichtet. Wie das geht, steht in deploy/README.de.md.",
         "settings_hint": "Gilt ab dem nächsten nächtlichen Lauf. Die 10 neuesten Backups bleiben immer erhalten, auch wenn sie älter sind.",
+        "settings_locked": "Der Zeitplan gilt für den ganzen Server. Er lässt sich nur ändern, solange die Registrierung geschlossen ist (HBOX_OPTIONS_ALLOW_REGISTRATION=false).",
         "title": "Verschlüsseltes Backup nach OneDrive",
         "toast": {
             "save_failed": "Einstellungen konnten nicht gespeichert werden",

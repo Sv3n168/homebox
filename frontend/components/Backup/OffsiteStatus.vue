@@ -23,7 +23,10 @@
         </div>
       </div>
 
-      <form class="mt-2 flex flex-wrap items-end gap-3" @submit.prevent="save">
+      <p v-if="!status.settingsEditable" class="text-xs text-muted-foreground" data-testid="offsite-backup-locked">
+        {{ $t("offsite_backup.settings_locked") }}
+      </p>
+      <form v-else class="mt-2 flex flex-wrap items-end gap-3" @submit.prevent="save">
         <label class="flex flex-col gap-1 text-sm">
           {{ $t("offsite_backup.interval") }}
           <select
@@ -52,7 +55,9 @@
           {{ $t("global.save") }}
         </Button>
       </form>
-      <p class="text-xs text-muted-foreground">{{ $t("offsite_backup.settings_hint") }}</p>
+      <p v-if="status.settingsEditable" class="text-xs text-muted-foreground">
+        {{ $t("offsite_backup.settings_hint") }}
+      </p>
     </template>
   </div>
 </template>
@@ -75,6 +80,7 @@
     backup: Run;
     verify: Run;
     settings: Settings;
+    settingsEditable: boolean;
   };
   type Tone = "ok" | "warn" | "fail" | "idle";
 

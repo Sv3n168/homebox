@@ -12,6 +12,12 @@ const collections = ref<CollectionSummary[]>([]);
 const selectedId = ref<string | null>(null);
 const refreshing = ref(false);
 
+/** Fork: forget the collection list and selection, e.g. on logout. */
+export function resetCollections() {
+  collections.value = [];
+  selectedId.value = null;
+}
+
 export const useCollections = () => {
   const load = async (opts: { force?: boolean } = {}) => {
     if (window.location.pathname === "/") {

@@ -4,8 +4,11 @@ package main
 //
 // When the database has migrations pending (a new Homebox version is starting
 // for the first time), the current database is copied with VACUUM INTO to
-// <data dir>/.pre-migration/homebox-<UTC time>.db before goose runs. Only the
-// newest preMigrationKeep copies are kept. Everything here is best effort: a
+// <data dir>/.pre-migration/homebox-<UTC time>-a<applied>.db before goose
+// runs. Only the newest preMigrationKeep copies are kept. A start that finds
+// the database in the state of an existing copy (a migration failed and the
+// container restarts) makes no new one, so restarts cannot push the copy from
+// before the update out. Everything here is best effort: a
 // failure is logged and Homebox starts normally.
 
 import (
@@ -33,7 +36,7 @@ func snapshotBeforeMigrations(db *sql.DB, driver string, migrationsFs fs.FS) {
 	if driver != config.DriverSqlite3 && driver != "sqlite" {
 		return
 	}
-	pending, err := pendingMigrations(db, migrationsFs, driver)
+	pending, applied, err := pendingMigrations(db, migrationsFs, driver)
 	if err != nil {
 		log.Warn().Err(err).Msg("pre-migration copy: could not check for pending migrations, skipped")
 		return
@@ -52,7 +55,12 @@ func snapshotBeforeMigrations(db *sql.DB, driver string, migrationsFs fs.FS) {
 		log.Warn().Err(err).Msg("pre-migration copy: cannot create directory, skipped")
 		return
 	}
-	target := filepath.Join(dir, "homebox-"+time.Now().UTC().Format("20060102-150405")+".db")
+	state := fmt.Sprintf("-a%d.db", applied)
+	if same, _ := filepath.Glob(filepath.Join(dir, "homebox-*"+state)); len(same) > 0 {
+		log.Info().Str("file", same[len(same)-1]).Msg("pre-migration copy of this state exists already, none made")
+		return
+	}
+	target := filepath.Join(dir, "homebox-"+time.Now().UTC().Format("20060102-150405")+state)
 	if _, err := db.Exec("VACUUM INTO " + sqliteString(target)); err != nil {
 		_ = os.Remove(target)
 		log.Warn().Err(err).Msg("pre-migration copy: VACUUM INTO failed, skipped")
@@ -62,41 +70,46 @@ func snapshotBeforeMigrations(db *sql.DB, driver string, migrationsFs fs.FS) {
 	prunePreMigrationCopies(dir, preMigrationKeep)
 }
 
-// pendingMigrations counts migration files whose version is not applied yet.
-// A database without goose's table is new: nothing worth copying.
-func pendingMigrations(db *sql.DB, migrationsFs fs.FS, dir string) (int, error) {
+// pendingMigrations counts migration files whose version is not applied yet,
+// and the applied ones (the state a copy is taken of). A database without
+// goose's table is new: nothing worth copying.
+func pendingMigrations(db *sql.DB, migrationsFs fs.FS, dir string) (pending, applied int, err error) {
 	var name string
-	err := db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'goose_db_version'").Scan(&name)
+	err = db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'goose_db_version'").Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	rows, err := db.Query("SELECT version_id, is_applied FROM goose_db_version ORDER BY id")
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = rows.Close() }()
-	applied := map[int64]bool{}
+	done := map[int64]bool{}
 	for rows.Next() {
 		var v int64
 		var ok bool
 		if err := rows.Scan(&v, &ok); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		applied[v] = ok
+		done[v] = ok
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	entries, err := fs.ReadDir(migrationsFs, dir)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	pending := 0
+	for _, v := range done {
+		if v {
+			applied++
+		}
+	}
 	for _, e := range entries {
 		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".sql") && !strings.HasSuffix(e.Name(), ".go")) {
 			continue
@@ -109,11 +122,11 @@ func pendingMigrations(db *sql.DB, migrationsFs fs.FS, dir string) (int, error) 
 		if err != nil {
 			continue
 		}
-		if !applied[v] {
+		if !done[v] {
 			pending++
 		}
 	}
-	return pending, nil
+	return pending, applied, nil
 }
 
 func mainDatabaseFile(db *sql.DB) (string, error) {

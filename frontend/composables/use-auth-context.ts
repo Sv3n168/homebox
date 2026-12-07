@@ -3,6 +3,8 @@ import type { PublicApi } from "~~/lib/api/public";
 import type { UserOut } from "~~/lib/api/types/data-contracts";
 import type { UserClient } from "~~/lib/api/user";
 import { clearCachedData, offlineStorageAvailable } from "~~/lib/offline/store";
+import { resetCollections } from "~~/composables/use-collections";
+import { CHECK_REMINDER_CACHE } from "~~/composables/use-box-field";
 
 export interface IAuthContext {
   get token(): boolean | null;
@@ -81,6 +83,15 @@ class AuthContext implements IAuthContext {
     // Delete the cookies
     this._token.value = null;
     this._attachmentToken.value = null;
+
+    // Fork: per-user state kept outside the session, so the next login in this
+    // tab doesn't start in the previous user's collection.
+    resetCollections();
+    try {
+      sessionStorage.removeItem(CHECK_REMINDER_CACHE);
+    } catch {
+      // storage unavailable: nothing cached either
+    }
     console.log("Session invalidated");
   }
 

@@ -38,6 +38,13 @@ func registerRecurringTasks(app *app, cfg *config.Config, runner *graceful.Runne
 		}
 	}))
 
+	// Fork: expired trash of every group, also of groups deleted since.
+	runner.AddPlugin(NewTask("purge-trash", 24*time.Hour, func(ctx context.Context) {
+		if err := app.repos.Trash.PurgeExpiredAll(ctx); err != nil {
+			log.Error().Err(err).Msg("failed to purge expired trash")
+		}
+	}))
+
 	runner.AddPlugin(NewTask("purge-password-reset-tokens", 24*time.Hour, func(ctx context.Context) {
 		_, err := app.repos.PasswordResetTokens.PurgeExpired(ctx)
 		if err != nil {

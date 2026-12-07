@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 	"github.com/sysadminsmedia/homebox/backend/internal/data/repo"
 	"github.com/sysadminsmedia/homebox/backend/internal/sys/validate"
 	"github.com/sysadminsmedia/homebox/backend/pkgs/hasher"
@@ -84,6 +85,11 @@ func (svc *GroupService) DeleteGroup(ctx Context) error {
 	created, err := svc.repos.Groups.GroupDelete(ctx.Context, ctx.GID)
 	if err != nil {
 		return err
+	}
+	// Fork: the trash is not tied to the group by a foreign key; empty it,
+	// including the files only it still holds.
+	if _, err := svc.repos.Trash.PurgeAll(ctx.Context, ctx.GID); err != nil {
+		log.Warn().Err(err).Msg("group delete: could not empty the trash")
 	}
 
 	return svc.seedCreatedGroups(ctx, created)

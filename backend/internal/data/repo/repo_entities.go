@@ -125,8 +125,10 @@ type (
 		LentDate       types.Date `json:"lentDate"`
 		LentReturnDate types.Date `json:"lentReturnDate"`
 		LentTo         string     `json:"lentTo"         validate:"max=255"`
-		Name           string     `json:"name"           validate:"required,min=1,max=255"`
-		Description    string     `json:"description"    validate:"max=1000"`
+		// KeepLending leaves the lending fields alone (the CSV import carries none).
+		KeepLending bool   `json:"-"`
+		Name        string `json:"name"           validate:"required,min=1,max=255"`
+		Description string `json:"description"    validate:"max=1000"`
 		// Identifications
 		SerialNumber    string `json:"serialNumber"`
 		ModelNumber     string `json:"modelNumber"`
@@ -1846,6 +1848,10 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		recordSpanError(span, err)
 		return EntityOut{}, err
 	}
+	if err := assertNotOwnDescendant(ctx, r.db.Entity, gid, data.ID, parentID); err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
 	span.SetAttributes(attribute.Bool("entity.location_override.set", locationOverride != uuid.Nil))
 
 	q := r.db.Entity.Update().Where(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid))).
@@ -1886,7 +1892,9 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 	} else {
 		q.SetWarrantyExpires(t)
 	}
-	applyLending(q, EntityLending{LentTo: data.LentTo, LentDate: data.LentDate, LentReturnDate: data.LentReturnDate})
+	if !data.KeepLending {
+		applyLending(q, EntityLending{LentTo: data.LentTo, LentDate: data.LentDate, LentReturnDate: data.LentReturnDate})
+	}
 
 	if data.EntityTypeID != uuid.Nil {
 		q.SetEntityTypeID(data.EntityTypeID)
@@ -2224,6 +2232,10 @@ func (r *EntityRepository) Patch(ctx context.Context, gid, id uuid.UUID, data En
 			recordSpanError(span, err)
 			return err
 		}
+		if err := assertNotOwnDescendant(ctx, tx.Entity, gid, id, resolvedParent); err != nil {
+			recordSpanError(span, err)
+			return err
+		}
 		if resolvedParent != uuid.Nil {
 			q.SetParentID(resolvedParent)
 		}
@@ -2234,6 +2246,10 @@ func (r *EntityRepository) Patch(ctx context.Context, gid, id uuid.UUID, data En
 		}
 
 	case data.ParentID != uuid.Nil:
+		if err := assertNotOwnDescendant(ctx, tx.Entity, gid, id, data.ParentID); err != nil {
+			recordSpanError(span, err)
+			return err
+		}
 		q.SetParentID(data.ParentID)
 
 		// Moving under a location makes any override redundant, and leaving it
@@ -3013,6 +3029,10 @@ func (r *EntityRepository) UpdateContainer(ctx context.Context, gid, id uuid.UUI
 			return EntityOut{}, wrapped
 		}
 		validateSpan.End()
+		if err := assertNotOwnDescendant(ctx, r.db.Entity, gid, id, data.ParentID); err != nil {
+			recordSpanError(span, err)
+			return EntityOut{}, err
+		}
 	}
 
 	q := r.db.Entity.Update().

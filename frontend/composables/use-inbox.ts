@@ -12,7 +12,15 @@ export function useInbox() {
   const locationStore = useLocationStore();
   const entityTypeStore = useEntityTypeStore();
 
-  locationStore.ensureLocationsFetched();
+  // Fork: "no inbox yet" is only true once the locations actually loaded;
+  // otherwise a failed load would offer to create a second "Unsortiert".
+  const status = ref<"loading" | "ready" | "failed">(locationStore.Locations === null ? "loading" : "ready");
+  async function reload() {
+    status.value = "loading";
+    await locationStore.ensureLocationsFetched();
+    status.value = locationStore.Locations === null ? "failed" : "ready";
+  }
+  reload();
 
   const inbox = computed(() => {
     const matches = locationStore.allLocations.filter(l => INBOX_RE.test(l.name.trim()));
@@ -20,6 +28,7 @@ export function useInbox() {
   });
 
   async function create() {
+    if (status.value !== "ready") return null;
     await entityTypeStore.ensureFetched();
     const type = entityTypeStore.allTypes.find(t => t.isLocation);
     if (!type) return null;
@@ -36,5 +45,5 @@ export function useInbox() {
     return data;
   }
 
-  return { inbox, create };
+  return { inbox, create, status, reload };
 }

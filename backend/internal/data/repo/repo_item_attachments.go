@@ -570,8 +570,11 @@ func (r *AttachmentRepo) Delete(ctx context.Context, gid uuid.UUID, id uuid.UUID
 	if err != nil {
 		return err
 	}
-	// If this is the last attachment for this path, delete the file
-	if len(all) == 1 {
+	// If this is the last attachment for this path, delete the file.
+	// Fork: unless a trash entry still holds an attachment using it (a
+	// duplicate of a trashed item shares its files); purging that entry
+	// deletes the file later.
+	if len(all) == 1 && !r.inTrash(ctx, doc.Path) {
 		// Only follow the thumbnail edge to a row whose blob lives under this
 		// group's prefix. The attachment_thumbnail FK is id-only, so a row
 		// that was linked to another group's thumbnail (e.g. via a crafted
@@ -601,6 +604,10 @@ func (r *AttachmentRepo) Delete(ctx context.Context, gid uuid.UUID, id uuid.UUID
 				_ = doc.Update().SetNillableThumbnailID(nil).SaveX(ctx)
 				thumb = nil
 			}
+		}
+		if thumb != nil && r.inTrash(ctx, thumb.Path) {
+			_ = doc.Update().SetNillableThumbnailID(nil).SaveX(ctx)
+			thumb = nil
 		}
 		if thumb != nil {
 			thumbBucket, err := blob.OpenBucket(ctx, r.GetConnString())

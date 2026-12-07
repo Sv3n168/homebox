@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import BaseLoadError from "@/components/Base/LoadError.vue";
   // Fork: shopping list. Everything tagged "Nachkaufen", ticked off with
   // "Gekauft" while shopping; shareable as plain text.
   import { useI18n } from "vue-i18n";
@@ -24,12 +25,18 @@
   const tagStore = useTagStore();
   const restock = useRestock();
 
-  const { data, refresh, pending } = useAsyncData("restock-page", async () => {
+  const {
+    data,
+    refresh,
+    pending,
+    error: loadError,
+  } = useAsyncData("restock-page", async () => {
     await tagStore.ensureAllTagsFetched();
+    if (tagStore.allTags === null) throw new Error("tags not loaded");
     const id = restock.tag.value?.id;
     if (!id) return [] as EntitySummary[];
     const { data, error } = await api.items.getAll({ tags: [id], page: -1, pageSize: -1, orderBy: "name" });
-    if (error) return [] as EntitySummary[];
+    if (error) throw error;
     return data.items;
   });
   const items = computed(() => data.value ?? []);
@@ -139,6 +146,8 @@
     </Card>
 
     <p v-if="pending && !data" class="text-muted-foreground">{{ $t("global.loading") }}</p>
+
+    <BaseLoadError v-else-if="loadError" @retry="refresh()" />
 
     <Card
       v-else-if="items.length === 0"

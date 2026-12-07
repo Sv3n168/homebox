@@ -59,6 +59,10 @@ func TestSnapshotBeforeMigrations(t *testing.T) {
 	require.Equal(t, 42, x)
 	_ = copyDB.Close()
 
+	// The migration failed and the container restarts: same state, no second copy.
+	snapshotBeforeMigrations(db, "sqlite3", migs)
+	require.Len(t, copies(), 1, "restart before the migration got through")
+
 	migrate(20251201000000)
 	snapshotBeforeMigrations(db, "sqlite3", migs)
 	require.Len(t, copies(), 1, "no copy once the migration is applied")

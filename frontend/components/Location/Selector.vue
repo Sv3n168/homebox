@@ -82,7 +82,7 @@
   import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
   import { cn } from "~/lib/utils";
   import type { EntitySummary } from "~~/lib/api/types/data-contracts";
-  import { useFlatLocations } from "~~/composables/use-location-helpers";
+  import { subtreeIds, useFlatLocations } from "~~/composables/use-location-helpers";
   import MdiQrcodeScan from "~icons/mdi/qrcode-scan";
 
   type Props = {
@@ -120,7 +120,9 @@
 
   async function scanBox() {
     open.value = false;
-    const box = await pick({ scan: true });
+    // Same rule as the list: no moving a location into its own subtree.
+    const exclude = props.currentLocation ? subtreeIds([props.currentLocation.id]) : [];
+    const box = await pick({ scan: true, exclude });
     if (box) {
       value.value = box as unknown as EntitySummary;
       places.visit(box.id);

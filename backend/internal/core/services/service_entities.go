@@ -423,9 +423,10 @@ func (svc *EntityService) CsvImport(ctx context.Context, gid uuid.UUID, data io.
 		})
 
 		updateEntity := repo.EntityUpdate{
-			ID:       entity.ID,
-			TagIDs:   tagIds,
-			ParentID: locationID,
+			ID:          entity.ID,
+			KeepLending: true, // not part of the CSV: a lent item stays lent
+			TagIDs:      tagIds,
+			ParentID:    locationID,
 
 			Name:        row.Name,
 			Description: row.Description,

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hay-kot/httpkit/errchain"
+	"github.com/sysadminsmedia/homebox/backend/internal/sys/validate"
 	"github.com/sysadminsmedia/homebox/backend/internal/web/adapters"
 )
 
@@ -42,7 +43,17 @@ type OffsiteBackupStatus struct {
 	Backup      *OffsiteBackupRun     `json:"backup"`
 	Verify      *OffsiteBackupRun     `json:"verify"`
 	Settings    OffsiteBackupSettings `json:"settings"`
+	// SettingsEditable: the schedule can be changed here. It covers the whole
+	// server, so not while anyone can register and own a collection.
+	SettingsEditable bool `json:"settingsEditable"`
 }
+
+// errBackupSettingsLocked: with open registration every new account owns a
+// collection, and the owner check alone would let a stranger change (and
+// shorten) the backups of everyone on this server.
+var errBackupSettingsLocked = validate.NewRequestError(
+	errors.New("backup settings apply to the whole server and cannot be changed while registration is open"),
+	http.StatusForbidden)
 
 func (ctrl *V1Controller) offsiteBackupDir() string {
 	return filepath.Dir(strings.Split(ctrl.config.Database.SqlitePath, "?")[0])
@@ -63,7 +74,7 @@ func (ctrl *V1Controller) HandleOffsiteBackupStatus() errchain.HandlerFunc {
 	fn := func(r *http.Request) (OffsiteBackupStatus, error) {
 		raw, err := os.ReadFile(filepath.Join(ctrl.offsiteBackupDir(), offsiteBackupStatusFile))
 		if errors.Is(err, fs.ErrNotExist) {
-			return OffsiteBackupStatus{Settings: ctrl.offsiteBackupSettings()}, nil
+			return OffsiteBackupStatus{Settings: ctrl.offsiteBackupSettings(), SettingsEditable: !ctrl.allowRegistration}, nil
 		}
 		if err != nil {
 			return OffsiteBackupStatus{}, err
@@ -74,6 +85,15 @@ func (ctrl *V1Controller) HandleOffsiteBackupStatus() errchain.HandlerFunc {
 		}
 		out.Configured = true
 		out.Settings = ctrl.offsiteBackupSettings()
+		out.SettingsEditable = !ctrl.allowRegistration
+		if ctrl.allowRegistration {
+			// Error texts of the sidecar are not for every account on the server.
+			for _, run := range []*OffsiteBackupRun{out.Backup, out.Verify} {
+				if run != nil && run.State != "ok" {
+					run.Detail = ""
+				}
+			}
+		}
 		return out, nil
 	}
 
@@ -84,6 +104,9 @@ func (ctrl *V1Controller) HandleOffsiteBackupStatus() errchain.HandlerFunc {
 // how long it keeps backups. It picks them up on its next scheduled run.
 func (ctrl *V1Controller) HandleOffsiteBackupSettingsUpdate() errchain.HandlerFunc {
 	fn := func(r *http.Request, body OffsiteBackupSettings) (OffsiteBackupSettings, error) {
+		if ctrl.allowRegistration {
+			return body, errBackupSettingsLocked
+		}
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return body, err

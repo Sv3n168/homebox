@@ -447,6 +447,22 @@ test.describe("Fork features", () => {
     expect(await a.exists(item.id)).toBe(false);
   });
 
+  test("a failed load is shown as an error, not as an empty list", async ({ page, request }) => {
+    await login(page, request);
+    let fail = true;
+    await page.route(
+      u => u.pathname === "/api/v1/entities" && u.searchParams.get("onlyLent") === "true",
+      route => (fail ? route.fulfill({ status: 500, contentType: "application/json", body: "{}" }) : route.continue())
+    );
+    await page.goto("/lending");
+    await expect(page.getByTestId("load-error")).toBeVisible();
+    await expect(page.getByTestId("lending-none")).toHaveCount(0);
+
+    fail = false;
+    await page.getByTestId("load-error").getByRole("button").click();
+    await expect(page.getByTestId("load-error")).toHaveCount(0);
+  });
+
   test("lends from the lending page and takes it back", async ({ page, request }) => {
     const a = await api(request);
     const item = await a.create({ name: `Drill ${uid()}`, entityTypeId: a.itemType });
