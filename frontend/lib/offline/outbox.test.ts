@@ -1,5 +1,5 @@
 // Fork: queued offline writes belong to the account that made them.
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBDatabase as FakeIDBDatabase } from "fake-indexeddb";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
@@ -117,5 +117,77 @@ describe("flushOutbox asks who is signed in first", () => {
     );
     expect(await sync.flushOutbox(ctx)).toEqual({ synced: 1 });
     expect(await store.countOutbox()).toBe(0);
+  });
+});
+
+describe("database connection", () => {
+  test("a connection closed by the system (iOS after suspension) is opened again", async () => {
+    const { store } = await load();
+    await store.setMeta("x", 1);
+    const spy = vi.spyOn(FakeIDBDatabase.prototype, "transaction").mockImplementationOnce(() => {
+      throw new DOMException("The database connection is closing.", "InvalidStateError");
+    });
+    await store.addOutbox(patch("after-suspend"));
+    expect(spy).toHaveBeenCalledTimes(2); // failed once, then on a fresh connection
+    spy.mockRestore();
+    expect((await store.listOutbox()).map(e => (e as { entityId: string }).entityId)).toEqual(["after-suspend"]);
+  });
+
+  test("other errors are not retried", async () => {
+    const { store } = await load();
+    await store.setMeta("x", 1); // opened; fake-indexeddb itself uses transaction() while opening
+    const spy = vi.spyOn(FakeIDBDatabase.prototype, "transaction").mockImplementation(() => {
+      throw new DOMException("no such store", "NotFoundError");
+    });
+    await expect(store.getMeta("x")).rejects.toThrow("no such store");
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+});
+
+describe("a tag made offline that the server refuses", () => {
+  test("the edit using it is marked failed instead of waiting forever", async () => {
+    const { store, sync } = await load();
+    const tempId = "offline-11111111-1111-4111-8111-111111111111";
+    await store.addOutbox({
+      kind: "tag",
+      tempId,
+      url: "/api/v1/tags",
+      body: { name: "Keller" },
+      tenant: "default",
+      headers: {},
+      queuedAt: new Date().toISOString(),
+    });
+    await store.addOutbox({ ...patch("item1"), body: { id: "item1", tagIds: ["t-existing", tempId] } });
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith("/users/self")) return Promise.resolve(json(200, { item: { id: "anna" } }));
+      if (url.endsWith("/tags") && !init?.method) return Promise.resolve(json(200, []));
+      if (url.endsWith("/tags")) return Promise.resolve(json(422, { error: "invalid name" }));
+      return Promise.resolve(json(200, {}));
+    });
+
+    await sync.flushOutbox(ctx);
+
+    const left = await store.listOutbox();
+    expect(left.map(e => [e.kind, e.error])).toEqual([
+      ["tag", expect.stringContaining("422")],
+      ["patch", "tag could not be created"],
+    ]);
+    expect(fetchMock.mock.calls.some(c => c[1]?.method === "PATCH")).toBe(false);
+  });
+});
+
+describe("answers about the account", () => {
+  test("stored before a collection was picked, found when asked with one (cold start offline)", async () => {
+    vi.resetModules();
+    const store = await import("./store");
+    const { offlineHooks } = await import("./adapter");
+    await store.putResponse("default", "/api/v1/users/self", { item: { id: "anna" } });
+    await store.putResponse("default", "/api/v1/groups/statistics", { totalItems: 3 });
+    const ask = (url: string) => offlineHooks.fallback({ method: "GET", url, headers: { "X-Tenant": "g1" } });
+
+    expect(await ask("/api/v1/users/self")).toEqual({ status: 200, data: { item: { id: "anna" } } });
+    // Collection data stays with its collection.
+    expect(await ask("/api/v1/groups/statistics")).not.toEqual({ status: 200, data: { totalItems: 3 } });
   });
 });

@@ -40,6 +40,13 @@
           </template>
           <template v-else>{{ $t("offline.never_synced") }}</template>
         </p>
+        <p
+          v-if="offlineState.lastError && !offlineState.syncing"
+          class="text-xs text-destructive"
+          data-testid="offline-last-error"
+        >
+          {{ $t("offline.last_error", { error: offlineState.lastError.message }) }}
+        </p>
 
         <!-- Fork: can the app itself start without a connection? -->
         <p

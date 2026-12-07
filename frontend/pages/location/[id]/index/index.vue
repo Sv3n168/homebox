@@ -1,6 +1,8 @@
 <script setup lang="ts">
   import { useI18n } from "vue-i18n";
+  import OfflineMissing from "~/components/App/OfflineMissing.vue";
   import { toast } from "@/components/ui/sonner";
+  import { answeredOffline } from "~~/lib/requests/requests";
   import type { AnyDetail, Details } from "~~/components/global/DetailsSection/types";
   import { filterZeroValues } from "~~/components/global/DetailsSection/types";
   import type { ItemAttachment } from "~~/lib/api/types/data-contracts";
@@ -76,8 +78,13 @@
 
   const collectTarget = computed(() => ({ id: locationId.value, name: location.value?.name ?? "" }));
 
-  const { data: location } = useAsyncData(locationId.value, async () => {
-    const { data, error } = await api.items.getLocation(locationId.value);
+  // Offline and not on the device yet: say so here instead of leaving the page.
+  const missingOffline = ref(false);
+  const { data: location, refresh: reloadLocation } = useAsyncData(locationId.value, async () => {
+    const res = await api.items.getLocation(locationId.value);
+    const { data, error } = res;
+    missingOffline.value = error && answeredOffline(res);
+    if (missingOffline.value) return null;
     if (error) {
       toast.error(t("locations.toast.failed_load_location"));
       navigateTo("/home");
@@ -258,6 +265,7 @@
   <div>
     <ItemImageDialog />
 
+    <OfflineMissing v-if="!location && missingOffline" @retry="reloadLocation()" />
     <div v-if="location">
       <!-- set page title -->
       <Title>{{ location.name }}</Title>

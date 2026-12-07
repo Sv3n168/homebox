@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { useI18n } from "vue-i18n";
+  import OfflineMissing from "~/components/App/OfflineMissing.vue";
   import { toast } from "@/components/ui/sonner";
   import type { EntitySummary } from "~~/lib/api/types/data-contracts";
   import MdiCheck from "~icons/mdi/check";
@@ -14,6 +15,7 @@
   import ItemListRow from "~/components/Item/ListRow.vue";
   import MdiHandExtended from "~icons/mdi/hand-extended";
   import { isLent } from "~/lib/lending";
+  import { offlineState } from "~~/lib/offline/state";
 
   // Mini inventory of one box: tick off what is there, flag what is missing
   // (tag "Vermisst"), move what belongs elsewhere. Stored in Homebox itself.
@@ -43,6 +45,7 @@
   const verdicts = ref<Record<string, Verdict>>({});
   const moved = ref<Record<string, Moved>>({});
   const loading = ref(true);
+  const loadError = ref(false);
   const saving = ref(false);
   const finished = ref(false);
   const restored = ref(false);
@@ -94,12 +97,16 @@
 
   async function load() {
     loading.value = true;
-    const [box, list] = await Promise.all([
+    loadError.value = false;
+    const loaded = await Promise.all([
       api.items.getLocation(boxId.value),
       api.items.getAll({ parentIds: [boxId.value], page: -1, pageSize: -1, orderBy: "name" }),
-    ]);
+    ]).catch(() => null);
     loading.value = false;
-    if (box.error || list.error) {
+    const [box, list] = loaded ?? [];
+    if (!box || !list || box.error || list.error) {
+      // Without the list "Fertig" would stamp the box as checked with nothing checked.
+      loadError.value = true;
       toast.error(t("box_check.toast.load_failed"));
       return;
     }
@@ -201,7 +208,7 @@
     <header class="flex flex-col gap-2">
       <h1 class="text-2xl font-semibold">{{ $t("box_check.title", { name: boxName }) }}</h1>
       <p class="text-sm text-muted-foreground">{{ $t("box_check.intro") }}</p>
-      <template v-if="!loading && !finished && total">
+      <template v-if="!loading && !loadError && !finished && total">
         <Progress :model-value="progress" />
         <p class="text-sm text-muted-foreground" data-testid="box-check-progress">
           {{ $t("box_check.progress", { done: checked, total }) }}
@@ -210,6 +217,16 @@
     </header>
 
     <p v-if="loading" class="text-muted-foreground">{{ $t("global.loading") }}</p>
+
+    <Card
+      v-else-if="loadError"
+      class="flex flex-col items-center gap-3 p-6 text-center"
+      data-testid="box-check-load-error"
+    >
+      <p>{{ $t("box_check.toast.load_failed") }}</p>
+      <OfflineMissing v-if="!offlineState.online" class="my-0 border-0 p-0" @retry="load" />
+      <Button v-else variant="outline" data-testid="box-check-retry" @click="load">{{ $t("box_check.retry") }}</Button>
+    </Card>
 
     <Card v-else-if="finished" class="flex flex-col gap-4 p-6" data-testid="box-check-done">
       <div class="flex flex-col items-center gap-2 text-center">

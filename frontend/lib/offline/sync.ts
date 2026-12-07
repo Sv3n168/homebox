@@ -71,6 +71,8 @@ class HttpError extends Error {
  * holding back the next sync once the signal is back.
  */
 const SYNC_TIMEOUT_MS = 20_000;
+/** The full lists of a large inventory take a while to build and send. */
+const LIST_TIMEOUT_MS = 90_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** When a sync request last got an answer from the server (any status). */
@@ -88,8 +90,8 @@ function uploadTimeout(file: Blob): number {
   return UPLOAD_TIMEOUT_MS + Math.ceil(file.size / 16_384) * 1000;
 }
 
-async function getJSON<T>(ctx: SyncContext, url: string): Promise<T> {
-  const r = await timedFetch(url, { headers: ctx.headers });
+async function getJSON<T>(ctx: SyncContext, url: string, ms = SYNC_TIMEOUT_MS): Promise<T> {
+  const r = await timedFetch(url, { headers: ctx.headers }, ms);
   if (!r.ok) throw new HttpError(r.status, `${url}: ${r.status}`);
   return (await r.json()) as T;
 }
@@ -265,6 +267,13 @@ export async function flushOutbox(ctx?: SyncContext): Promise<FlushResult> {
           await fail("entity could not be created");
           continue;
         }
+        // A tag made offline that the server refused: without this the edit
+        // would wait for its id forever, invisible and never uploaded.
+        const refs = JSON.stringify(entry.body);
+        if ([...failedTempIds].some(id => refs.includes(id))) {
+          await fail("tag could not be created");
+          continue;
+        }
         const url = withMappedIds(entry.url, map);
         const body = withMappedIds(entry.body, map);
         if (url.includes("offline-") || JSON.stringify(body).includes("offline-")) {
@@ -381,9 +390,9 @@ function attachmentURL(ctx: SyncContext, entityId: string, attachmentId: string)
 export async function downloadSnapshot(ctx: SyncContext): Promise<void> {
   progress("list", 2);
   const all = `page=-1&pageSize=-1&includeArchived=true`;
-  const items = await getJSON<EntityListResult>(ctx, `${API}/entities?${all}`);
+  const items = await getJSON<EntityListResult>(ctx, `${API}/entities?${all}`, LIST_TIMEOUT_MS);
   offlineState.progressDone++;
-  const locations = await getJSON<EntityListResult>(ctx, `${API}/entities?${all}&isLocation=true`);
+  const locations = await getJSON<EntityListResult>(ctx, `${API}/entities?${all}&isLocation=true`, LIST_TIMEOUT_MS);
   offlineState.progressDone++;
   const summaries = [...items.items, ...locations.items];
 
@@ -415,6 +424,7 @@ export async function downloadSnapshot(ctx: SyncContext): Promise<void> {
     summaries.map(s => s.id)
   );
   offlineState.lastSnapshotAt = Date.now();
+  offlineState.lastError = null;
 }
 
 /** Photo thumbnails of every entity, so cards and item pages show pictures offline. */
@@ -499,6 +509,11 @@ export function syncAll(ctx: SyncContext, opts: { snapshot: boolean } = { snapsh
         confirmOnline();
       }
     } catch (e) {
+      offlineState.lastError = {
+        at: Date.now(),
+        phase: offlineState.phase,
+        message: e instanceof Error ? e.message : String(e),
+      };
       if (e instanceof HttpError && e.status === 401) {
         offlineState.needsLogin = true;
       } else if (e instanceof AccessRedirectError) {

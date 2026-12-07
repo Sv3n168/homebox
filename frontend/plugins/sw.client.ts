@@ -109,7 +109,23 @@ export default defineNuxtPlugin(nuxtApp => {
         if (retries++ < RETRIES) setTimeout(register, RETRY_MS);
       });
   }
-  sw.addEventListener("controllerchange", refresh);
+  // Fork: a new version took over while this page was open (skipWaiting). The
+  // old version's files are gone from the device, so the next page that needs
+  // a file not loaded yet would hang, offline for good. Load the next page in
+  // full instead: it comes from the new version, with or without a connection.
+  // (Only for an update; the very first install has nothing old to replace.)
+  let hadController = !!sw.controller;
+  let replaced = false;
+  sw.addEventListener("controllerchange", () => {
+    if (hadController) replaced = true;
+    hadController = !!sw.controller;
+    refresh();
+  });
+  useRouter().beforeEach(to => {
+    if (!replaced) return;
+    window.location.assign(to.fullPath);
+    return false;
+  });
   refresh();
 
   const idle = () => {

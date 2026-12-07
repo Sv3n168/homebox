@@ -1,6 +1,8 @@
 <script setup lang="ts">
   import { useI18n } from "vue-i18n";
+  import OfflineMissing from "~/components/App/OfflineMissing.vue";
   import { toast } from "@/components/ui/sonner";
+  import { answeredOffline } from "~~/lib/requests/requests";
   import type { AnyDetail, Detail, Details } from "~~/components/global/DetailsSection/types";
   import { filterZeroValues } from "~~/components/global/DetailsSection/types";
   import type { ItemAttachment } from "~~/lib/api/types/data-contracts";
@@ -82,8 +84,13 @@
     return route.fullPath.split("/").at(-1) !== itemId.value;
   });
 
+  // Offline and not on the device yet: say so here instead of leaving the page.
+  const missingOffline = ref(false);
   const { data: item, refresh } = useAsyncData(itemId.value, async () => {
-    const { data, error } = await api.items.get(itemId.value);
+    const res = await api.items.get(itemId.value);
+    const { data, error } = res;
+    missingOffline.value = error && answeredOffline(res);
+    if (missingOffline.value) return null;
     if (error) {
       toast.error(t("items.toast.failed_load_item"));
       navigateTo("/home");
@@ -693,7 +700,10 @@
 </script>
 
 <template>
-  <BaseContainer v-if="item">
+  <BaseContainer v-if="!item && missingOffline">
+    <OfflineMissing @retry="refresh()" />
+  </BaseContainer>
+  <BaseContainer v-else-if="item">
     <!-- set page title -->
     <Title>{{ item.name }}</Title>
 

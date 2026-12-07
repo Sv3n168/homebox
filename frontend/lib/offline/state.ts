@@ -40,6 +40,11 @@ export const offlineState = reactive({
   progressTotal: 0,
   /** When the current collection was last fully downloaded (ms). */
   lastSnapshotAt: null as number | null,
+  /**
+   * Why the last download of the offline copy failed (cleared once one
+   * succeeds), shown in the offline panel so a stalled copy is visible.
+   */
+  lastError: null as { at: number; phase: string; message: string } | null,
   /** Entities available offline in the current collection. */
   entityCount: 0,
   /** Writes waiting for the server. */

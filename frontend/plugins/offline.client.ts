@@ -8,6 +8,8 @@ import { loadSnapshotInfo, syncAll, type SyncContext } from "~~/lib/offline/sync
 const SNAPSHOT_INTERVAL_MS = 10 * 60 * 1000;
 const POLL_INTERVAL_MS = 2 * 60 * 1000;
 const CHECK_INTERVAL_MS = 30 * 1000;
+/** First retry of a failed full download; doubles up to SNAPSHOT_INTERVAL_MS. */
+const RETRY_MIN_MS = 30 * 1000;
 
 export default defineNuxtPlugin(nuxtApp => {
   if (!offlineStorageAvailable()) {
@@ -31,12 +33,26 @@ export default defineNuxtPlugin(nuxtApp => {
     };
   };
 
-  let lastSnapshot = 0;
+  // When the next full download is due. A failed one (connection lost on
+  // the way to the basement, a list that timed out) is retried soon, with
+  // a growing pause, instead of only after the full interval.
+  let nextSnapshotAt = 0;
+  let snapshotFailures = 0;
   const sync = async (force = false) => {
     if (!auth.isAuthorized()) return;
-    const snapshot = force || Date.now() - lastSnapshot > SNAPSHOT_INTERVAL_MS;
-    if (snapshot) lastSnapshot = Date.now();
+    const snapshot = force || Date.now() >= nextSnapshotAt;
+    if (!snapshot) return syncAll(context(), { snapshot });
+    // Claimed now, so triggers while it runs do not start another one.
+    nextSnapshotAt = Date.now() + SNAPSHOT_INTERVAL_MS;
+    const before = offlineState.lastSnapshotAt;
     await syncAll(context(), { snapshot });
+    if (offlineState.lastSnapshotAt !== before && offlineState.lastError === null) {
+      snapshotFailures = 0;
+    } else {
+      snapshotFailures++;
+      const pause = Math.min(SNAPSHOT_INTERVAL_MS, RETRY_MIN_MS * 2 ** (snapshotFailures - 1));
+      nextSnapshotAt = Date.now() + pause;
+    }
   };
 
   nuxtApp.hook("app:mounted", async () => {
@@ -63,7 +79,7 @@ export default defineNuxtPlugin(nuxtApp => {
     if (document.visibilityState === "visible") offlineHooks.checkConnection();
   }, CHECK_INTERVAL_MS);
   setInterval(() => {
-    if (offlineState.outbox.length > 0 || !offlineState.online) sync();
+    if (offlineState.outbox.length > 0 || !offlineState.online || snapshotFailures > 0) sync();
     // Without a queued write the sync does not contact the server: check it.
     if (!offlineState.online) offlineHooks.probe();
   }, POLL_INTERVAL_MS);
