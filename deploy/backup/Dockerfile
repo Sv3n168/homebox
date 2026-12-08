@@ -1,8 +1,8 @@
 # Encrypted off-site backups of the Homebox data volume (database + photos and
-# attachments) to OneDrive — or any other rclone remote. See deploy/README.md.
+# attachments) to OneDrive — or any other rclone remote. See deploy/README.de.md.
 FROM rclone/rclone:1.71.1
 
-RUN apk add --no-cache bash sqlite tar gzip tzdata curl coreutils
+RUN apk add --no-cache bash sqlite tar gzip tzdata curl coreutils util-linux-misc
 
 COPY hb-backup.sh /usr/local/bin/hb-backup
 COPY entrypoint.sh /entrypoint.sh

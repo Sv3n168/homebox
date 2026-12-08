@@ -33,7 +33,29 @@ PREFIX="homebox"
 CRYPT="hbcrypt:"
 
 log() { echo "[hb-backup $(date '+%F %T')] $*" >&2; }
-die() { log "ERROR: $*"; write_status fail "$*"; ping_health fail; exit 1; }
+die() {
+  log "ERROR: $*"
+  write_status fail "$*"
+  # Only a failed backup or restore test is news for the monitor; a refused
+  # restore or an incomplete setup at container start is not.
+  case "${STATUS_FOR}" in backup|verify) ping_health fail ;; esac
+  exit 1
+}
+
+# One temporary folder per run, removed however the run ends (die exits, so a
+# RETURN trap would leave it behind – inside /data for a restore, where every
+# following backup would pick it up).
+WORK=""
+cleanup() { [ -z "${WORK}" ] || rm -rf "${WORK}"; }
+trap cleanup EXIT
+
+# Backups and restores must not overlap (a restore running past the backup
+# time would otherwise be backed up half done).
+take_lock() {
+  mkdir -p "${LOCAL}"
+  exec 9>"${LOCAL}/.lock"
+  flock -n 9 || die "another backup or restore is running"
+}
 
 # Results of the last backup and the last restore test, for "status" and the
 # container health check. Kept in the /backups volume so they survive restarts.
@@ -109,12 +131,16 @@ backup_due() {
 setup_crypt() {
   [ -n "${BACKUP_PASSWORD:-}" ] || die "BACKUP_PASSWORD is not set"
   [ -n "${BACKUP_SALT:-}" ] || die "BACKUP_SALT is not set"
+  case "${BACKUP_PASSWORD}${BACKUP_SALT}" in
+    *"<"*">"*) die "BACKUP_PASSWORD / BACKUP_SALT still hold the <placeholder> from stack.env.example" ;;
+  esac
   export RCLONE_CONFIG_HBCRYPT_TYPE=crypt
   export RCLONE_CONFIG_HBCRYPT_REMOTE="${BACKUP_REMOTE}"
   export RCLONE_CONFIG_HBCRYPT_FILENAME_ENCRYPTION=standard
   export RCLONE_CONFIG_HBCRYPT_DIRECTORY_NAME_ENCRYPTION=true
-  RCLONE_CONFIG_HBCRYPT_PASSWORD="$(rclone obscure "${BACKUP_PASSWORD}")"
-  RCLONE_CONFIG_HBCRYPT_PASSWORD2="$(rclone obscure "${BACKUP_SALT}")"
+  # Via stdin: an argument would show up in the process list.
+  RCLONE_CONFIG_HBCRYPT_PASSWORD="$(printf '%s\n' "${BACKUP_PASSWORD}" | rclone obscure -)"
+  RCLONE_CONFIG_HBCRYPT_PASSWORD2="$(printf '%s\n' "${BACKUP_SALT}" | rclone obscure -)"
   export RCLONE_CONFIG_HBCRYPT_PASSWORD RCLONE_CONFIG_HBCRYPT_PASSWORD2
 }
 
@@ -156,37 +182,50 @@ cmd_backup() {
   load_settings
   if [ "${1:-}" = "--scheduled" ] && ! backup_due; then
     log "skipping: last backup is younger than ${INTERVAL_DAYS} day(s)"
+    # Still up to date: tell the monitor, which expects a daily ping.
+    ping_health
     return 0
   fi
   STATUS_FOR=backup
+  take_lock
   setup_crypt
   [ -f "${DATA}/${DB_NAME}" ] || die "no database at ${DATA}/${DB_NAME}"
 
-  local stamp name work
+  local stamp name work rc=0 files
   # UTC, so names sort by age whatever TZ the container runs in.
   stamp="$(date -u '+%Y%m%d-%H%M%S')"
   name="${PREFIX}-${stamp}.tar.gz"
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' RETURN
+  WORK="$(mktemp -d)"
+  work="${WORK}"
 
   log "creating ${name}"
   # Consistent copy of the live database (WAL mode, Homebox keeps running).
   sqlite3 "${DATA}/${DB_NAME}" ".timeout 30000" ".backup '${work}/${DB_NAME}'" || die "sqlite backup failed"
   check_db "${work}/${DB_NAME}"
 
+  # Photos and attachments are packed while Homebox runs. A file changing or
+  # vanishing meanwhile is fine (exit 1): the database copy above is the
+  # consistent part, and the count below is taken from what got packed.
+  tar -cf "${work}/files.tar" \
+    -C "${DATA}" \
+    --warning=no-file-changed --warning=no-file-removed \
+    --exclude="./${DB_NAME}" --exclude="./${DB_NAME}-wal" --exclude="./${DB_NAME}-shm" \
+    --exclude='./.pre-restore-*' --exclude='./.restore-work-*' --exclude='./.pre-migration' \
+    --exclude='./.hb-backup-status.json*' \
+    . || rc=$?
+  [ "$rc" -le 1 ] || die "tar failed"
+  files="$(tar -tf "${work}/files.tar" | grep -vc '/$' || true)"
+
   {
     echo "created=${stamp}"
     echo "host=$(hostname)"
     echo "db_sha256=$(sha256sum "${work}/${DB_NAME}" | cut -d' ' -f1)"
-    echo "files=$(find "${DATA}" -type f ! -name "${DB_NAME}*" ! -name '.hb-backup-status.json*' ! -path '*/.pre-restore-*' ! -path '*/.pre-migration/*' | wc -l)"
+    echo "files=${files}"
   } > "${work}/BACKUP-INFO"
 
-  tar -czf "${work}/${name}" \
-    -C "${DATA}" \
-    --exclude="./${DB_NAME}" --exclude="./${DB_NAME}-wal" --exclude="./${DB_NAME}-shm" \
-    --exclude='./.pre-restore-*' --exclude='./.pre-migration' --exclude='./.hb-backup-status.json*' \
-    . \
-    -C "${work}" "${DB_NAME}" BACKUP-INFO || die "tar failed"
+  tar -rf "${work}/files.tar" -C "${work}" "${DB_NAME}" BACKUP-INFO || die "tar failed"
+  gzip -c "${work}/files.tar" > "${work}/${name}" || die "gzip failed"
+  rm -f "${work}/files.tar"
   tar -tzf "${work}/${name}" >/dev/null || die "archive is unreadable"
   log "archive $(du -h "${work}/${name}" | cut -f1)"
 
@@ -272,8 +311,8 @@ cmd_verify() {
   setup_crypt
   local name work
   name="$(resolve_name "$target")"
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' RETURN
+  WORK="$(mktemp -d)"
+  work="${WORK}"
   fetch_backup "$name" "$work"
 
   local entities files want_files
@@ -339,6 +378,7 @@ cmd_restore() {
   name="$(resolve_name "$target")"
 
   if [ "$yes" != true ]; then
+    [ "$target" = latest ] && echo "Newest backup: ${name} – check with 'hb-backup list' that it is the one you want."
     echo "This replaces ALL Homebox data in ${DATA} with backup ${name}."
     echo "The current data is moved aside to ${DATA}/.pre-restore-<timestamp> (not deleted)."
     echo "Stop the Homebox container first, then run:  hb-backup restore ${name} --yes"
@@ -348,9 +388,10 @@ cmd_restore() {
     die "Homebox is still running at ${HOMEBOX_URL} – stop the homebox container first"
   fi
 
+  take_lock
   local work stamp aside
-  work="$(mktemp -d "${DATA}/.restore-work-XXXXXX")"
-  trap 'rm -rf "$work"' RETURN
+  WORK="$(mktemp -d "${DATA}/.restore-work-XXXXXX")"
+  work="${WORK}"
   fetch_backup "$name" "$work"
 
   stamp="$(date '+%Y%m%d-%H%M%S')"
@@ -403,6 +444,7 @@ cmd_restore_snapshot() {
     log "ERROR: Homebox is still running at ${HOMEBOX_URL} – stop the homebox container first"
     exit 1
   fi
+  take_lock
 
   stamp="$(date '+%Y%m%d-%H%M%S')"
   aside="${DATA}/.pre-restore-${stamp}"

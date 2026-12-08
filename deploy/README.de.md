@@ -168,9 +168,9 @@ Dazu brauchst du kurz einen PC mit Browser.
    ```
    hb-backup check
    hb-backup backup
-   hb-backup verify latest
+   hb-backup verify latest --remote
    ```
-   `verify` lädt das Backup herunter, entschlüsselt es und prüft die Datenbank, ohne etwas zu verändern.
+   `verify --remote` lädt das Backup aus OneDrive herunter, entschlüsselt es und prüft die Datenbank, ohne etwas zu verändern. (Ohne `--remote` nimmt es die unverschlüsselte Kopie auf der VM und prüft OneDrive nicht mit.)
 
 Danach läuft das Backup **jede Nacht um 3:30 Uhr** (`BACKUP_SCHEDULE`). Auf der VM liegen zusätzlich die letzten 3 für einen schnellen Restore. Die Protokolle zeigt `docker compose logs homebox-backup`.
 
@@ -184,7 +184,7 @@ Unter **Sammlung → Werkzeuge → Sicherung & Wiederherstellung** zeigt Homebox
 
 Zusätzlich steht der Container in `docker compose ps` auf **unhealthy**, wenn ein Backup oder eine Probe-Wiederherstellung fehlgeschlagen ist oder länger keine Sicherung gelaufen ist. In der Konsole zeigt `hb-backup status` dasselbe.
 
-Wenn du gewarnt werden willst, falls die Backups ausbleiben: kostenlos auf https://healthchecks.io einen Check anlegen (Zeitraum 1 Tag) und dessen URL als `BACKUP_HEALTHCHECK_URL` eintragen.
+Wenn du gewarnt werden willst, falls die Backups ausbleiben: kostenlos auf https://healthchecks.io einen Check anlegen (Zeitraum 1 Tag, Karenzzeit ein paar Stunden) und dessen URL als `BACKUP_HEALTHCHECK_URL` eintragen. Der Container meldet sich jede Nacht, auch wenn wegen eines längeren Intervalls kein Backup fällig war, und meldet „fehlgeschlagen“ nur bei einem gescheiterten Backup oder einer gescheiterten Probe-Wiederherstellung.
 
 ## 5. Wiederherstellen
 
@@ -200,14 +200,19 @@ Wenn du gewarnt werden willst, falls die Backups ausbleiben: kostenlos auf https
 
 Die bisherigen Daten werden nicht gelöscht. Sie landen in `/data/.pre-restore-<Zeitpunkt>` im Volume und können gelöscht werden, wenn alles passt. Läuft Homebox noch, verweigert der Restore den Start.
 
-**Wenn die VM komplett weg ist:** Neue VM aufsetzen, Homebox wie in Abschnitt 2 einrichten, mit **denselben** `BACKUP_PASSWORD` und `BACKUP_SALT` aus dem Passwortmanager. OneDrive wie in Abschnitt 4 verbinden. Dann wie oben `homebox` stoppen, `hb-backup restore latest --yes` ausführen und `homebox` wieder starten.
+**Wenn die VM komplett weg ist:**
+
+1. Neue VM aufsetzen, Homebox wie in Abschnitt 2 einrichten, mit **denselben** `BACKUP_PASSWORD` und `BACKUP_SALT` aus dem Passwortmanager.
+2. OneDrive wie in Abschnitt 4 Schritt 1 und 2 verbinden. Dann nur `hb-backup check` ausführen, **kein** `hb-backup backup`: Das würde die neue, leere Datenbank als neuestes Backup hochladen. Aus demselben Grund den Restore vor der nächsten Nacht (3:30 Uhr) machen.
+3. `homebox` stoppen, `hb-backup list` ausführen und das richtige Backup **mit Namen** zurückspielen: `hb-backup restore homebox-<Datum>-<Zeit>.tar.gz --yes`. Nicht `latest` nehmen, falls inzwischen doch ein Backup der leeren Datenbank entstanden ist.
+4. `homebox` wieder starten.
 
 ## 6. Updates vom Original übernehmen
 
 Die eigenen Änderungen liegen in deinem Fork. Neue Versionen des Originals kommen geprüft als Pull Request, damit nichts Ungetestetes auf deinem Server landet:
 
 1. Wenn du ein Update möchtest: **Actions → Upstream sync → Run workflow**. Der Workflow läuft nur, wenn du ihn startest. Er führt das Original im Zweig `upstream-sync` mit deinen Änderungen zusammen, erzeugt den Datenbank-Code neu und prüft Backend (Build, Tests) und Frontend (Lint, Tests der eigenen Funktionen, Build).
-2. Klappt alles, öffnet er einen Pull Request **„Update vom Original (…)“** und startet darauf **Fork CI**. Das sind alle Tests, auch die Klicktests deiner eigenen Funktionen (Verleihen, Box prüfen, Verschieben, Lagerorte, Offline, Logo). Gibt es Konflikte, legt er stattdessen ein Issue mit den betroffenen Dateien an. Dann Claude bitten, den Merge zu machen.
+2. Klappt alles, öffnet er einen Pull Request **„Update vom Original (…)“** und startet darauf **Fork CI**. Das sind alle Tests, auch die Klicktests deiner eigenen Funktionen (Verleihen, Box prüfen, Verschieben, Lagerorte, Offline, Logo). Gibt es Konflikte, wird der Lauf rot, und die betroffenen Dateien stehen in der Zusammenfassung des Laufs (und als Issue, falls Issues im Repository aktiviert sind). Dann Claude bitten, den Merge zu machen.
 3. Erst mergen, wenn Fork CI grün ist. Dann baut „Custom images“ neu, und du holst die neue Version auf der VM mit `docker compose pull && docker compose up -d`.
 
 **Bitte nicht** auf GitHub **Sync fork → Update branch** klicken: Das schreibt das Original ungeprüft direkt auf `main`, und mit dem nächsten `docker compose pull` läuft es auf deinem Server.
