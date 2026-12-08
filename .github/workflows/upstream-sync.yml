@@ -2,14 +2,26 @@
 # in as a tested pull request instead of merging them straight into main.
 #
 #   no new upstream commits  → nothing happens
-#   merge has conflicts      → an issue lists the files; merge by hand (or ask Claude)
+#   merge has conflicts      → the run fails and lists the files in its summary
+#                              (and in an issue, if issues are enabled); merge by
+#                              hand (or ask Claude)
 #   merge is clean           → ent code is regenerated, backend + frontend checks run,
 #                              a PR "Update vom Original" is opened/updated, and
 #                              "Fork CI" (all tests incl. end-to-end) runs on it
 #
 # Merging that PR into main triggers "Custom images" as usual.
+#
+# The upstream code (go generate, tests, pnpm install with its scripts, build)
+# only runs in the "test" job, which has a read-only token and keeps no
+# credentials. Pushing and opening the PR happens in "publish", which runs
+# nothing but git and gh.
+#
 # Needs: Settings → Actions → General → "Allow GitHub Actions to create and
-# approve pull requests".
+# approve pull requests". When upstream changes files in .github/workflows,
+# pushing them needs a token with the "workflows" permission: add a
+# fine-grained token (this repository; Contents + Workflows: read and write)
+# as the secret UPSTREAM_SYNC_TOKEN. Without it such an update stops with a
+# clear message.
 name: Upstream sync
 
 # Manual only: Actions → Upstream sync → Run workflow.
@@ -17,10 +29,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  actions: write # start "Fork CI" for the update branch
+  contents: read
 
 concurrency:
   group: upstream-sync
@@ -32,15 +41,21 @@ env:
   SYNC_BRANCH: upstream-sync
 
 jobs:
-  sync:
+  test:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
+    permissions:
+      contents: read
+    outputs:
+      new: ${{ steps.fetch.outputs.new }}
+      upstream_sha: ${{ steps.fetch.outputs.upstream_sha }}
+      conflict: ${{ steps.merge.outputs.conflict }}
+      workflows_changed: ${{ steps.bundle.outputs.workflows_changed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Fetch upstream
         id: fetch
@@ -49,9 +64,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream "$UPSTREAM_REPO"
           git fetch upstream "$UPSTREAM_BRANCH"
-          new=$(git rev-list --count HEAD..upstream/$UPSTREAM_BRANCH)
+          new=$(git rev-list --count "HEAD..upstream/$UPSTREAM_BRANCH")
           echo "new=$new" >> "$GITHUB_OUTPUT"
-          echo "upstream_sha=$(git rev-parse --short upstream/$UPSTREAM_BRANCH)" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$(git rev-parse --short "upstream/$UPSTREAM_BRANCH")" >> "$GITHUB_OUTPUT"
           echo "$new new upstream commit(s)"
 
       - name: Merge upstream
@@ -65,34 +80,36 @@ jobs:
             git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
             git merge --abort
             echo "conflict=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "Das Original (\`${{ steps.fetch.outputs.upstream_sha }}\`) lässt sich nicht automatisch mit \`main\` zusammenführen."
+              echo
+              echo "Konflikte in:"
+              sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/conflicts.txt"
+              echo
+              echo "Merge von Hand (oder Claude bitten). Konflikte in \`backend/internal/data/ent/\` nicht von Hand lösen:"
+              echo "Version des Originals nehmen und danach \`task db:generate\` ausführen."
+            } > "$RUNNER_TEMP/conflicts.md"
+            # Into the log and the run summary first, so the list survives even
+            # if the issue cannot be created.
+            cat "$RUNNER_TEMP/conflicts.md"
+            cat "$RUNNER_TEMP/conflicts.md" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Report conflicts
+      - name: Keep conflict report
         if: steps.merge.outputs.conflict == 'true'
-        run: |
-          title="Update vom Original: Merge-Konflikt"
-          {
-            echo "Das Original (\`${{ steps.fetch.outputs.upstream_sha }}\`) lässt sich nicht automatisch mit \`main\` zusammenführen."
-            echo
-            echo "Konflikte in:"
-            sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/conflicts.txt"
-            echo
-            echo "Merge von Hand (oder Claude bitten). Konflikte in \`backend/internal/data/ent/\` nicht von Hand lösen:"
-            echo "Version des Originals nehmen und danach \`task db:generate\` ausführen."
-          } > "$RUNNER_TEMP/body.md"
-          existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body-file "$RUNNER_TEMP/body.md"
-          else
-            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
-          fi
-          exit 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: conflicts
+          path: ${{ runner.temp }}/conflicts.md
+          retention-days: 7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
         if: steps.merge.outputs.conflict == 'false'
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
+          # No cache: upstream code runs here, and a saved cache could reach
+          # workflows with write permissions.
+          cache: false
 
       - name: Regenerate ent code
         if: steps.merge.outputs.conflict == 'false'
@@ -112,15 +129,16 @@ jobs:
           go build ./...
           go test ./...
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4.2.0
         if: steps.merge.outputs.conflict == 'false'
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         if: steps.merge.outputs.conflict == 'false'
         with:
           node-version: lts/*
+          package-manager-cache: false
 
       # Typecheck is left out: it already fails on the original (not caused by the fork).
       - name: Frontend lint, unit tests and build
@@ -132,14 +150,71 @@ jobs:
           pnpm exec vitest run lib/offline lib/cleanup lib/scanner lib/lending lib/places
           pnpm run build
 
-      - name: Open pull request
+      # Hands the tested branch to "publish" as a git bundle: only commits,
+      # nothing from the working tree the builds above may have touched.
+      - name: Bundle the tested branch
+        id: bundle
         if: steps.merge.outputs.conflict == 'false'
         run: |
-          git checkout -- . # drop stray changes (e.g. go.sum) not meant for the PR
-          git push --force origin "$SYNC_BRANCH"
-          title="Update vom Original (${{ steps.fetch.outputs.upstream_sha }})"
+          git bundle create "$RUNNER_TEMP/sync.bundle" "$SYNC_BRANCH"
+          # GitHub checks the push against the branch it replaces, so compare
+          # with an existing upstream-sync branch too, not only with main.
+          changed=false
+          git diff --quiet "origin/main" "$SYNC_BRANCH" -- .github/workflows || changed=true
+          if git rev-parse -q --verify "refs/remotes/origin/$SYNC_BRANCH" >/dev/null; then
+            git diff --quiet "origin/$SYNC_BRANCH" "$SYNC_BRANCH" -- .github/workflows || changed=true
+          fi
+          echo "workflows_changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the tested branch
+        if: steps.merge.outputs.conflict == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sync-bundle
+          path: ${{ runner.temp }}/sync.bundle
+          retention-days: 1
+
+  publish:
+    needs: test
+    if: needs.test.outputs.new != '0' && needs.test.outputs.conflict == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # start "Fork CI" for the update branch
+    env:
+      HAS_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
+    steps:
+      - name: Workflow changes need a token
+        if: needs.test.outputs.workflows_changed == 'true' && env.HAS_SYNC_TOKEN != 'true'
+        run: |
+          msg="Das Update ändert Dateien in .github/workflows. GitHub lässt solche Änderungen nur mit einem Token mit Workflows-Berechtigung pushen: einen fine-grained Token (nur dieses Repository, Contents + Workflows: Read and write) als Secret UPSTREAM_SYNC_TOKEN hinterlegen und den Lauf wiederholen. Alle Prüfungen davor waren grün."
+          echo "::error::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sync-bundle
+          path: ${{ runner.temp }}
+
+      - name: Push branch and open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ needs.test.outputs.new }}
+          UPSTREAM_SHA: ${{ needs.test.outputs.upstream_sha }}
+        run: |
+          git fetch "$RUNNER_TEMP/sync.bundle" "$SYNC_BRANCH:refs/heads/$SYNC_BRANCH"
+          git push --force origin "refs/heads/$SYNC_BRANCH:refs/heads/$SYNC_BRANCH"
+          title="Update vom Original (${UPSTREAM_SHA})"
           {
-            echo "${{ steps.fetch.outputs.new }} neue Commits aus sysadminsmedia/homebox."
+            echo "${NEW} neue Commits aus sysadminsmedia/homebox."
             echo
             echo "Vorab geprüft: Merge ohne Konflikte, Backend-Build und -Tests, Frontend-Lint, Unit-Tests der eigenen Funktionen, Frontend-Build."
             echo
@@ -153,3 +228,34 @@ jobs:
           fi
           # PRs opened by GitHub Actions do not start "Pull Request CI"; run the same checks here.
           gh workflow run fork-ci.yml --ref "$SYNC_BRANCH"
+
+  report-conflicts:
+    needs: test
+    if: needs.test.outputs.conflict == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: conflicts
+          path: ${{ runner.temp }}
+
+      - name: Report conflicts
+        run: |
+          cat "$RUNNER_TEMP/conflicts.md" >> "$GITHUB_STEP_SUMMARY"
+          title="Update vom Original: Merge-Konflikt"
+          # Issues may be disabled in the fork; the list is in the run summary either way.
+          if [ "$(gh api "repos/$GH_REPO" --jq .has_issues)" = "true" ]; then
+            existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number' || true)
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --body-file "$RUNNER_TEMP/conflicts.md" || true
+            else
+              gh issue create --title "$title" --body-file "$RUNNER_TEMP/conflicts.md" || true
+            fi
+          fi
+          echo "::error::Merge-Konflikt mit dem Original – betroffene Dateien in der Zusammenfassung des Laufs."
+          exit 1

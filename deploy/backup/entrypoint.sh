@@ -12,7 +12,8 @@ if [ "${1:-schedule}" != "schedule" ]; then
 fi
 
 # busybox crond starts jobs with an empty environment: hand ours over.
-export -p > /etc/hb-backup.env
+# Holds the backup keys, so readable by root only.
+(umask 077 && export -p > /etc/hb-backup.env)
 
 /usr/local/bin/hb-backup check || echo "hb-backup: setup incomplete – see 'hb-backup help'. Waiting for the schedule anyway."
 
