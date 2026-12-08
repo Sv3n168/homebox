@@ -131,9 +131,12 @@ backup_due() {
 setup_crypt() {
   [ -n "${BACKUP_PASSWORD:-}" ] || die "BACKUP_PASSWORD is not set"
   [ -n "${BACKUP_SALT:-}" ] || die "BACKUP_SALT is not set"
-  case "${BACKUP_PASSWORD}${BACKUP_SALT}" in
-    *"<"*">"*) die "BACKUP_PASSWORD / BACKUP_SALT still hold the <placeholder> from stack.env.example" ;;
-  esac
+  local v
+  for v in "${BACKUP_PASSWORD}" "${BACKUP_SALT}"; do
+    case "$v" in
+      "<"*">") die "BACKUP_PASSWORD / BACKUP_SALT still hold a <placeholder> from stack.env.example" ;;
+    esac
+  done
   export RCLONE_CONFIG_HBCRYPT_TYPE=crypt
   export RCLONE_CONFIG_HBCRYPT_REMOTE="${BACKUP_REMOTE}"
   export RCLONE_CONFIG_HBCRYPT_FILENAME_ENCRYPTION=standard
@@ -186,8 +189,10 @@ cmd_backup() {
     ping_health
     return 0
   fi
-  STATUS_FOR=backup
+  # Locked before STATUS_FOR is set: overlapping a restore or a manual run
+  # is not a failed backup and must not page anyone.
   take_lock
+  STATUS_FOR=backup
   setup_crypt
   [ -f "${DATA}/${DB_NAME}" ] || die "no database at ${DATA}/${DB_NAME}"
 
@@ -214,7 +219,8 @@ cmd_backup() {
     --exclude='./.hb-backup-status.json*' \
     . || rc=$?
   [ "$rc" -le 1 ] || die "tar failed"
-  files="$(tar -tf "${work}/files.tar" | grep -vc '/$' || true)"
+  # Regular files only, as "verify" counts them (find -type f).
+  files="$(tar -tvf "${work}/files.tar" | grep -c '^-' || true)"
 
   {
     echo "created=${stamp}"

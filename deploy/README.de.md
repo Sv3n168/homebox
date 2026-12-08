@@ -142,6 +142,8 @@ Android (Chrome) funktioniert genauso: Menü **⋮ → App installieren**.
 
 Die Backups werden **auf deiner VM verschlüsselt**, bevor sie hochgeladen werden. In OneDrive liegen nur unlesbare Dateien mit verschlüsselten Namen. Microsoft kann also weder die Inhalte noch die Dateinamen lesen. Gesichert wird alles: die Datenbank (als konsistente Kopie im laufenden Betrieb), alle Fotos und alle Anhänge.
 
+**Platz auf der VM:** Während eines Backups braucht der Backup-Container vorübergehend etwa **doppelt so viel freien Speicher, wie deine Homebox-Daten groß sind**. Fotos lassen sich kaum komprimieren, daher liegen das ungepackte und das gepackte Archiv kurz nebeneinander. Danach wird beides wieder gelöscht.
+
 ### OneDrive verbinden
 
 Dazu brauchst du kurz einen PC mit Browser.

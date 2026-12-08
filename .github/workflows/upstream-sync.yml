@@ -107,7 +107,9 @@ jobs:
         if: steps.merge.outputs.conflict == 'false'
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
+          # No cache: upstream code runs here, and a saved cache could reach
+          # workflows with write permissions.
+          cache: false
 
       - name: Regenerate ent code
         if: steps.merge.outputs.conflict == 'false'
@@ -136,6 +138,7 @@ jobs:
         if: steps.merge.outputs.conflict == 'false'
         with:
           node-version: lts/*
+          package-manager-cache: false
 
       # Typecheck is left out: it already fails on the original (not caused by the fork).
       - name: Frontend lint, unit tests and build
@@ -154,11 +157,14 @@ jobs:
         if: steps.merge.outputs.conflict == 'false'
         run: |
           git bundle create "$RUNNER_TEMP/sync.bundle" "$SYNC_BRANCH"
-          if git diff --quiet "origin/main" "$SYNC_BRANCH" -- .github/workflows; then
-            echo "workflows_changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "workflows_changed=true" >> "$GITHUB_OUTPUT"
+          # GitHub checks the push against the branch it replaces, so compare
+          # with an existing upstream-sync branch too, not only with main.
+          changed=false
+          git diff --quiet "origin/main" "$SYNC_BRANCH" -- .github/workflows || changed=true
+          if git rev-parse -q --verify "refs/remotes/origin/$SYNC_BRANCH" >/dev/null; then
+            git diff --quiet "origin/$SYNC_BRANCH" "$SYNC_BRANCH" -- .github/workflows || changed=true
           fi
+          echo "workflows_changed=$changed" >> "$GITHUB_OUTPUT"
 
       - name: Keep the tested branch
         if: steps.merge.outputs.conflict == 'false'
