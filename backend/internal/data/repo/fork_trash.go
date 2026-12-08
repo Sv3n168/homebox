@@ -347,23 +347,8 @@ func (r *TrashRepository) Restore(ctx context.Context, gid, trashID uuid.UUID) (
 	if err := freeAssetIDs(ctx, tx, gid, entities); err != nil {
 		return uuid.Nil, err
 	}
-	// Location overrides inside the subtree can point at an entity inserted
-	// later (depth order only puts parents first): insert without them, then
-	// link them up, like the attachment thumbnails below.
-	locOf := map[string]any{}
-	for _, e := range entities {
-		if v := e["entity_location_entities"]; v != nil && inTree[fmt.Sprint(v)] {
-			locOf[fmt.Sprint(e["id"])] = v
-			e["entity_location_entities"] = nil
-		}
-	}
-	if err := insertRows(ctx, tx, "entities", entities); err != nil {
+	if err := insertEntities(ctx, tx, entities, inTree); err != nil {
 		return uuid.Nil, err
-	}
-	for id, loc := range locOf {
-		if _, err := tx.ExecContext(ctx, "UPDATE entities SET entity_location_entities = $1 WHERE id = $2", loc, id); err != nil {
-			return uuid.Nil, err
-		}
 	}
 	if err := insertRows(ctx, tx, "entity_fields", p.Tables["entity_fields"]); err != nil {
 		return uuid.Nil, err
@@ -473,6 +458,29 @@ func (r *TrashRepository) expiredIDs(ctx context.Context, gid uuid.UUID) ([]uuid
 
 // PurgeExpiredAll removes expired entries of every group. Trash is otherwise
 // only cleaned up when its own group uses it, which a deleted group never does.
+// insertEntities inserts restored entities. Location overrides inside the
+// subtree can point at an entity inserted later (depth order only puts
+// parents first): insert without them, then link them up, like the
+// attachment thumbnails.
+func insertEntities(ctx context.Context, tx *sql.Tx, entities []map[string]any, inTree map[string]bool) error {
+	locOf := map[string]any{}
+	for _, e := range entities {
+		if v := e["entity_location_entities"]; v != nil && inTree[fmt.Sprint(v)] {
+			locOf[fmt.Sprint(e["id"])] = v
+			e["entity_location_entities"] = nil
+		}
+	}
+	if err := insertRows(ctx, tx, "entities", entities); err != nil {
+		return err
+	}
+	for id, loc := range locOf {
+		if _, err := tx.ExecContext(ctx, "UPDATE entities SET entity_location_entities = $1 WHERE id = $2", loc, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *TrashRepository) PurgeExpiredAll(ctx context.Context) error {
 	// Same lock as every other purge: a restore running in between could
 	// otherwise make a file live again just before it is deleted.
@@ -481,11 +489,23 @@ func (r *TrashRepository) PurgeExpiredAll(ctx context.Context) error {
 	if err := r.ensureTable(ctx); err != nil {
 		return err
 	}
-	rows, err := r.db.Sql().QueryContext(ctx,
-		"SELECT DISTINCT group_id FROM trash_entries WHERE deleted_at < $1", time.Now().UTC().Add(-TrashRetention))
+	groups, err := r.expiredGroups(ctx)
 	if err != nil {
 		return err
 	}
+	for _, gid := range groups {
+		r.purgeExpired(ctx, gid)
+	}
+	return nil
+}
+
+func (r *TrashRepository) expiredGroups(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := r.db.Sql().QueryContext(ctx,
+		"SELECT DISTINCT group_id FROM trash_entries WHERE deleted_at < $1", time.Now().UTC().Add(-TrashRetention))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
 	var groups []uuid.UUID
 	for rows.Next() {
 		var id string
@@ -495,15 +515,7 @@ func (r *TrashRepository) PurgeExpiredAll(ctx context.Context) error {
 			}
 		}
 	}
-	err = rows.Err()
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, gid := range groups {
-		r.purgeExpired(ctx, gid)
-	}
-	return nil
+	return groups, rows.Err()
 }
 
 func (r *TrashRepository) purgeExpired(ctx context.Context, gid uuid.UUID) {
