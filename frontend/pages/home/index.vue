@@ -10,6 +10,8 @@
   import StatCard from "~/components/global/StatCard/StatCard.vue";
   import ItemListRow from "~/components/Item/ListRow.vue";
   import LocationCard from "~/components/Location/Card.vue";
+  import LocationSortSelect from "~/components/Location/SortSelect.vue";
+  import { sortLocations } from "~~/lib/places/sort";
   import TagChip from "~/components/Tag/Chip.vue";
   import Table from "~/components/Item/View/Table.vue";
   import ItemLentOverview from "~/components/Item/LentOverview.vue";
@@ -31,7 +33,8 @@
   const breakpoints = useBreakpoints();
 
   const locationStore = useLocationStore();
-  const locations = computed(() => locationStore.parentLocations);
+  const locationSort = useLocationSort();
+  const locations = computed(() => sortLocations(locationStore.parentLocations, locationSort.value));
 
   const tagsStore = useTagStore();
   const tags = computed(() => tagsStore.tags);
@@ -85,7 +88,10 @@
       </section>
 
       <section>
-        <Subtitle> {{ $t("home.storage_locations") }} </Subtitle>
+        <Subtitle>
+          {{ $t("home.storage_locations") }}
+          <LocationSortSelect v-if="locations.length > 1" />
+        </Subtitle>
         <p v-if="locations.length === 0" class="ml-2 text-sm">{{ $t("locations.no_results") }}</p>
         <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
           <LocationCard v-for="location in locations" :key="location.id" :location="location" />

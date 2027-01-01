@@ -856,6 +856,13 @@
         "location_items_delete_confirm": "Diesen Lagerort samt allem, was darin liegt, in den Papierkorb verschieben? Du kannst alles 30 Tage lang wiederherstellen.",
         "no_results": "Keine Lagerorte gefunden",
         "show_items": "Einträge einblenden",
+        "sort": {
+            "label": "Lagerorte sortieren",
+            "name_asc": "Name A–Z",
+            "name_desc": "Name Z–A",
+            "newest": "Neueste zuerst",
+            "oldest": "Älteste zuerst"
+        },
         "toast": {
             "failed_delete_location": "Lagerort konnte nicht gelöscht werden",
             "failed_load_location": "Lagerort konnte nicht geladen werden",

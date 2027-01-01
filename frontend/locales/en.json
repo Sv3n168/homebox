@@ -1232,6 +1232,13 @@
         "quick_print_failed": "Failed to print label",
         "quick_print_success": "Label sent to printer",
         "show_items": "Show Items",
+        "sort": {
+            "label": "Sort locations",
+            "name_asc": "Name A–Z",
+            "name_desc": "Name Z–A",
+            "newest": "Newest first",
+            "oldest": "Oldest first"
+        },
         "toast": {
             "failed_delete_location": "Failed to delete location",
             "failed_load_location": "Failed to load location",
