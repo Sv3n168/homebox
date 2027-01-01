@@ -311,22 +311,39 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 	ctx, span := otel.Tracer("data").Start(ctx, "repo.AttachmentRepo.Create")
 	defer span.End()
 
-	tx, err := r.db.Tx(ctx)
+	// Get the group ID for the item the attachment is being created for
+	itemGroup, err := r.db.Entity.Query().QueryGroup().Where(group.HasEntitiesWith(entity.ID(itemID))).First(ctx)
+	if err != nil {
+		log.Err(err).Msg("failed to get item group")
+		return nil, err
+	}
+
+	// Upload the file to the storage bucket. Before the transaction, so that a
+	// slow storage does not keep other writers waiting.
+	uploadResult, err := r.UploadFile(ctx, itemGroup, doc)
 	if err != nil {
 		return nil, err
 	}
 
-	// If there is an error during file creation rollback the database
-	defer func() {
-		if v := recover(); v != nil {
-			err := tx.Rollback()
-			if err != nil {
-				return
-			}
-		}
-	}()
+	tx, err := r.db.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Undoes everything on an error or panic; does nothing after the commit.
+	defer func() { _ = tx.Rollback() }()
 
 	bldrId := uuid.New()
+
+	// Fork: matches no row, but takes the write lock with the first statement.
+	// SQLite then waits for other writers (busy_timeout). Reading first and
+	// writing later fails at once with "database is locked" instead.
+	if err := tx.Attachment.Update().
+		Where(attachment.ID(bldrId)).
+		SetUpdatedAt(time.Now()).
+		Exec(ctx); err != nil {
+		log.Err(err).Msg("failed to lock the database for the attachment")
+		return nil, err
+	}
 
 	bldr := tx.Attachment.Create().
 		SetID(bldrId).
@@ -334,7 +351,9 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 		SetUpdatedAt(time.Now()).
 		SetType(typ).
 		SetEntityID(itemID).
-		SetTitle(doc.Title)
+		SetTitle(doc.Title).
+		SetMimeType(uploadResult.ContentType).
+		SetPath(uploadResult.Path)
 
 	if typ == attachment.TypePhoto && primary {
 		bldr = bldr.SetPrimary(true)
@@ -347,10 +366,6 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 			Exec(ctx)
 		if err != nil {
 			log.Err(err).Msg("failed to remove primary from other attachments")
-			err := tx.Rollback()
-			if err != nil {
-				return nil, err
-			}
 			return nil, err
 		}
 	} else if typ == attachment.TypePhoto {
@@ -364,10 +379,6 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 			Count(ctx)
 		if err != nil {
 			log.Err(err).Msg("failed to count attachments")
-			err := tx.Rollback()
-			if err != nil {
-				return nil, err
-			}
 			return nil, err
 		}
 
@@ -376,36 +387,11 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 		}
 	}
 
-	// Get the group ID for the item the attachment is being created for
-	itemGroup, err := tx.Entity.Query().QueryGroup().Where(group.HasEntitiesWith(entity.ID(itemID))).First(ctx)
-	if err != nil {
-		log.Err(err).Msg("failed to get item group")
-		err := tx.Rollback()
-		if err != nil {
-			return nil, err
-		}
-		return nil, err
-	}
-
-	// Upload the file to the storage bucket
-	uploadResult, err := r.UploadFile(ctx, itemGroup, doc)
-	if err != nil {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			return nil, rollbackErr
-		}
-		return nil, err
-	}
-
-	bldr = bldr.SetMimeType(uploadResult.ContentType)
-	bldr = bldr.SetPath(uploadResult.Path)
-
+	// Fork: the errors here used to be replaced by the rollback's (nil), so a
+	// file that was not saved was reported as uploaded.
 	attachmentDb, err := bldr.Save(ctx)
 	if err != nil {
 		log.Err(err).Msg("failed to save attachment to database")
-		err = tx.Rollback()
-		if err != nil {
-			return nil, err
-		}
 		return nil, err
 	}
 
