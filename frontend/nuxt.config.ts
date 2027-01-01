@@ -42,6 +42,8 @@ export default defineNuxtConfig({
   },
 
   nitro: {
+    // Dev proxy always runs at root — subpath is only relevant in production
+    // where the Go backend handles it.
     devProxy: {
       "/api": {
         target: "http://localhost:7745/api",
@@ -52,8 +54,11 @@ export default defineNuxtConfig({
   },
 
   app: {
+    // cdnURL "./" produces relative asset paths in the built HTML (e.g. ./_nuxt/app.js).
+    // These are resolved by the <base href> tag that the Go backend injects at runtime.
+    cdnURL: "./",
     head: {
-      script: [{ src: "/set-theme.js" }],
+      script: [{ src: "./set-theme.js" }],
       meta: [
         // viewport-fit=cover exposes the iPhone safe-area insets (tab bar above the home indicator).
         { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
@@ -61,7 +66,7 @@ export default defineNuxtConfig({
         { name: "apple-mobile-web-app-title", content: "Homebox" },
         { name: "apple-mobile-web-app-status-bar-style", content: "default" },
       ],
-      link: [{ rel: "apple-touch-icon", href: "/pwa-192x192.png" }],
+      link: [{ rel: "apple-touch-icon", href: "./pwa-192x192.png" }],
     },
   },
 
@@ -76,7 +81,7 @@ export default defineNuxtConfig({
       maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
       // Fork: hb-reauth marks the reload for a login in front of Homebox
       // (lib/requests/access.ts): it must reach the network, not the stored page.
-      navigateFallbackDenylist: [/^\/api/, /[?&]hb-reauth=/],
+      navigateFallbackDenylist: [/\/api\/v\d+/, /[?&]hb-reauth=/],
       cleanupOutdatedCaches: true,
       // Fork: a new version takes over right away. Set here because the module
       // only adds these when it injects its own register script (see below).
@@ -114,7 +119,7 @@ export default defineNuxtConfig({
       short_name: "Homebox",
       description: "Home Inventory App",
       theme_color: "#5b7f67",
-      start_url: "/home",
+      start_url: "./home",
       icons: [
         {
           src: "pwa-192x192.png",

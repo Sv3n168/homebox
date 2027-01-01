@@ -10,8 +10,8 @@
   import MdiPlus from "~icons/mdi/plus";
   import MdiPencil from "~icons/mdi/pencil";
   import MdiDelete from "~icons/mdi/delete";
-  import MdiMapMarkerOutline from "~icons/mdi/map-marker-outline";
-  import MdiPackageVariantClosed from "~icons/mdi/package-variant-closed";
+  import MdiMapMarker from "~icons/mdi/map-marker";
+  import MdiPackageVariant from "~icons/mdi/package-variant";
   import { Button } from "@/components/ui/button";
   import { Badge } from "@/components/ui/badge";
   import { Card } from "@/components/ui/card";
@@ -23,6 +23,10 @@
   import FormCheckbox from "~/components/Form/Checkbox.vue";
   import TemplateSelector from "~/components/Template/Selector.vue";
   import { useEntityTypeStore } from "~/stores/entityTypes";
+  import IconSelector from "@/components/Form/IconSelector.vue";
+  import { getIconComponent } from "~/lib/icons";
+  import ColorSelector from "@/components/Form/ColorSelector.vue";
+  import { getContrastTextColor } from "~/lib/utils";
 
   const { t } = useI18n();
 
@@ -39,6 +43,7 @@
   const createForm = reactive({
     name: "",
     icon: "",
+    color: "",
     isLocation: false,
   });
   const createTemplate = ref<EntityTemplateSummary | null>(null);
@@ -46,6 +51,7 @@
   function resetCreateForm() {
     createForm.name = "";
     createForm.icon = "";
+    createForm.color = "";
     createForm.isLocation = false;
     createTemplate.value = null;
   }
@@ -59,6 +65,7 @@
     const payload = {
       name: createForm.name,
       icon: createForm.icon,
+      color: createForm.color,
       isLocation: createForm.isLocation,
       ...(createTemplate.value?.id ? { defaultTemplateId: createTemplate.value.id } : {}),
     } as EntityTypeCreate;
@@ -80,6 +87,7 @@
     id: "",
     name: "",
     icon: "",
+    color: "",
     isLocation: false,
     originalIsItem: false,
   });
@@ -88,7 +96,8 @@
   function openEdit(et: EntityTypeSummary) {
     updateForm.id = et.id;
     updateForm.name = et.name;
-    updateForm.icon = et.icon;
+    updateForm.icon = et.icon ?? "";
+    updateForm.color = et.color ?? "";
     updateForm.isLocation = et.isLocation;
     updateForm.originalIsItem = !et.isLocation;
     updateTemplate.value = et.defaultTemplate
@@ -111,6 +120,7 @@
       id: updateForm.id,
       name: updateForm.name,
       icon: updateForm.icon,
+      color: updateForm.color,
       isLocation: updateForm.isLocation,
       ...(updateTemplate.value?.id ? { defaultTemplateId: updateTemplate.value.id } : {}),
     } as EntityTypeUpdate;
@@ -168,6 +178,12 @@
             v-model="createForm.isLocation"
             :label="t('components.entityTypes.create_dialog.is_container_location_type_label')"
           />
+          <ColorSelector
+            v-model="createForm.color"
+            :label="t('components.entityTypes.create_dialog.color_label')"
+            :show-hex="true"
+          />
+          <IconSelector v-model="createForm.icon" :label="t('components.entityTypes.create_dialog.icon_label')" />
           <TemplateSelector v-if="!createForm.isLocation" v-model="createTemplate" />
 
           <DialogFooter>
@@ -195,6 +211,12 @@
             v-model="updateForm.isLocation"
             :label="t('components.entityTypes.update_dialog.is_container_location_type_label')"
           />
+          <ColorSelector
+            v-model="updateForm.color"
+            :label="t('components.entityTypes.update_dialog.color_label')"
+            :show-hex="true"
+          />
+          <IconSelector v-model="updateForm.icon" :label="t('components.entityTypes.update_dialog.icon_label')" />
           <TemplateSelector v-if="!updateForm.isLocation" v-model="updateTemplate" />
 
           <DialogFooter>
@@ -206,7 +228,7 @@
 
     <!-- Page Content -->
     <div class="mb-4 flex items-center justify-between">
-      <h3 class="text-lg font-medium">{{ t("components.entityTypes.page.title") }}</h3>
+      <h2 class="text-lg font-medium">{{ t("components.entityTypes.page.title") }}</h2>
       <Button size="sm" @click="openDialog(DialogID.CreateEntityType)">
         <MdiPlus class="mr-1 size-4" />
         {{ t("components.entityTypes.page.create") }}
@@ -217,10 +239,15 @@
       <Card v-for="et in entityTypes" :key="et.id" class="p-4">
         <div class="flex items-center gap-3">
           <div
-            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
+            class="flex size-10 shrink-0 items-center justify-center rounded-full"
+            :style="
+              et.color
+                ? { backgroundColor: et.color, color: getContrastTextColor(et.color) }
+                : { backgroundColor: 'hsl(var(--accent))', color: 'hsl(var(--accent-foreground))' }
+            "
           >
-            <MdiMapMarkerOutline v-if="et.isLocation" class="size-5" />
-            <MdiPackageVariantClosed v-else class="size-5" />
+            <component :is="getIconComponent(et.icon, MdiMapMarker)" v-if="et.isLocation" class="size-5" />
+            <component :is="getIconComponent(et.icon, MdiPackageVariant)" v-else class="size-5" />
           </div>
 
           <div class="mr-auto min-w-0">
@@ -239,7 +266,13 @@
             <div class="flex gap-1">
               <Tooltip>
                 <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon" class="size-8" @click="openEdit(et)">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-8"
+                    :aria-label="$t('global.edit')"
+                    @click="openEdit(et)"
+                  >
                     <MdiPencil class="size-4" />
                   </Button>
                 </TooltipTrigger>
@@ -247,7 +280,13 @@
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon" class="size-8 text-destructive" @click="deleteEntityType(et)">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-8 text-destructive"
+                    :aria-label="$t('global.delete')"
+                    @click="deleteEntityType(et)"
+                  >
                     <MdiDelete class="size-4" />
                   </Button>
                 </TooltipTrigger>

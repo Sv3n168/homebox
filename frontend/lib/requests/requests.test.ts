@@ -23,7 +23,7 @@ const settledWithin = (p: Promise<unknown>, ms = 20) =>
 describe("Requests and Cloudflare Access", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   let reload: ReturnType<typeof vi.fn>;
-  let expired: ReturnType<typeof vi.fn>;
+  let expired: ReturnType<typeof vi.fn<() => void>>;
   let mayReload: boolean;
   let storage: Map<string, string>;
 

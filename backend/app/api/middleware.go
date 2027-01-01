@@ -13,6 +13,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	v1 "github.com/sysadminsmedia/homebox/backend/app/api/handlers/v1"
+	"github.com/sysadminsmedia/homebox/backend/app/api/providers"
 	"github.com/sysadminsmedia/homebox/backend/internal/core/services"
 	"github.com/sysadminsmedia/homebox/backend/internal/data/ent"
 	"github.com/sysadminsmedia/homebox/backend/internal/data/ent/authroles"
@@ -288,6 +289,33 @@ func (a *app) mwAuthToken(next errchain.Handler) errchain.Handler {
 				return validate.NewRequestError(errors.New("valid authorization token is required"), http.StatusUnauthorized)
 			}
 
+			// Tokens issued by workload identity federation carry their own
+			// prefix and live in their own table. They get API-key access,
+			// minus the account routes guarded by mwDenyWorkloadIdentity.
+			if strings.HasPrefix(requestToken, hasher.FederatedTokenPrefix) {
+				fedUsr, credID, fedErr := a.repos.FederatedCreds.GetUserFromToken(r.Context(), hasher.HashAPIKey(requestToken))
+				if fedErr != nil {
+					if ent.IsNotFound(fedErr) {
+						span.SetAttributes(attribute.String("auth.outcome", "token_not_found"))
+						return validate.NewRequestError(errors.New("valid authorization token is required"), http.StatusUnauthorized)
+					}
+					recordMwSpanError(span, fedErr)
+					span.SetAttributes(attribute.String("auth.outcome", "lookup_error"))
+					return fedErr
+				}
+
+				span.SetAttributes(
+					attribute.String("auth.outcome", "authenticated"),
+					attribute.String("auth.method", "workload_identity"),
+					attribute.String("federated_credential.id", credID.String()),
+					attribute.String("user.id", fedUsr.ID.String()),
+				)
+				ctxOut := services.SetUserCtx(r.Context(), &fedUsr, requestToken)
+				ctxOut = services.SetAPIKeyAuth(ctxOut)
+				ctxOut = services.SetWorkloadIdentityAuth(ctxOut, credID)
+				return next.ServeHTTP(w, r.WithContext(ctxOut))
+			}
+
 			tokenHash := hasher.HashAPIKey(requestToken)
 			keyUsr, keyID, keyErr := a.repos.APIKeys.GetUserFromToken(r.Context(), tokenHash)
 			if keyErr != nil {
@@ -323,6 +351,22 @@ func (a *app) mwAuthToken(next errchain.Handler) errchain.Handler {
 			ctxOut = services.SetAPIKeyAuth(ctxOut)
 		}
 		r = r.WithContext(ctxOut)
+		return next.ServeHTTP(w, r)
+	})
+}
+
+// mwDenyWorkloadIdentity refuses requests authenticated through workload
+// identity federation. Use it on routes that create or manage credentials or
+// sessions, change the account, or manage collection membership: a workload
+// acting as a user may work with inventory data, but must not be able to mint
+// itself a long-lived credential or take over the account.
+//
+// WARNING: This middleware _MUST_ be called after mwAuthToken.
+func (a *app) mwDenyWorkloadIdentity(next errchain.Handler) errchain.Handler {
+	return errchain.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		if services.IsWorkloadIdentityAuth(r.Context()) {
+			return validate.NewRequestError(errors.New("this action is not available to workload identity tokens"), http.StatusForbidden)
+		}
 		return next.ServeHTTP(w, r)
 	})
 }
@@ -457,6 +501,9 @@ type authAttempt struct {
 	attempts    int
 	lastAttempt time.Time
 	lockedUntil time.Time
+	// byAccount splits attempts by the account each one targeted ("" when the
+	// endpoint has none), so a success only forgives failures for that account.
+	byAccount map[string]int
 }
 
 // idleSince is the time since the last attempt or, while one runs, since
@@ -592,8 +639,9 @@ func (a *app) mwAuthRateLimit(next errchain.Handler) errchain.Handler {
 		}
 		defer leaveLogin(key)
 
-		err := next.ServeHTTP(w, r.WithContext(spanCtx))
-		limiter.record(key, now, err == nil)
+		loginCtx, loginAccount := providers.WithLoginAccount(spanCtx)
+		err := next.ServeHTTP(w, r.WithContext(loginCtx))
+		limiter.record(key, loginAccount(), now, err == nil)
 		span.SetAttributes(
 			attribute.String("rate_limit.outcome", "allowed"),
 			attribute.Bool("rate_limit.recorded_success", err == nil),
@@ -636,27 +684,41 @@ func (l *authRateLimiter) shouldAllow(key string, now time.Time) (time.Duration,
 }
 
 // record updates the authentication attempt state for the given client.
-func (l *authRateLimiter) record(key string, now time.Time, success bool) {
+//
+// A success only clears the failures recorded against the same account. Clearing
+// the client's whole entry would let anyone with an account of their own log into
+// it between guesses and never be locked out of guessing someone else's password.
+func (l *authRateLimiter) record(key, account string, now time.Time, success bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	attempt, ok := l.state[key]
+
 	if success {
-		delete(l.state, key)
+		if !ok {
+			return
+		}
+		attempt.attempts -= attempt.byAccount[account]
+		delete(attempt.byAccount, account)
+		if attempt.attempts <= 0 {
+			delete(l.state, key)
+		}
 		return
 	}
 
-	attempt, ok := l.state[key]
 	if !ok {
-		l.state[key] = &authAttempt{attempts: 1, lastAttempt: now}
+		l.state[key] = &authAttempt{attempts: 1, lastAttempt: now, byAccount: map[string]int{account: 1}}
 		return
 	}
 
 	if l.forgotten(attempt, now) {
 		attempt.attempts = 0
 		attempt.lockedUntil = time.Time{}
+		attempt.byAccount = make(map[string]int)
 	}
 
 	attempt.attempts++
+	attempt.byAccount[account]++
 	attempt.lastAttempt = now
 
 	if attempt.attempts > l.cfg.MaxAttempts {
@@ -700,9 +762,10 @@ func extractClientIP(r *http.Request, trustProxy bool) string {
 	return r.RemoteAddr
 }
 
-// keyForRequest returns a unique key for the given request.
+// keyForRequest returns a unique key for the given request. Trailing slashes are
+// dropped because the router serves both forms, which must share one counter.
 func (l *authRateLimiter) keyForRequest(r *http.Request, trustProxy bool) string {
-	return extractClientIP(r, trustProxy) + "|" + r.URL.Path
+	return extractClientIP(r, trustProxy) + "|" + strings.TrimRight(r.URL.Path, "/")
 }
 
 // simpleRateLimiter provides token bucket rate limiting per client IP.

@@ -49,6 +49,7 @@
 <template>
   <div>
     <BaseContainer class="flex flex-col gap-4">
+      <h1 class="sr-only">{{ $t("menu.home") }}</h1>
       <section>
         <Subtitle>
           <button

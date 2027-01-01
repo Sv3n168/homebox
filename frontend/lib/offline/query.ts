@@ -269,6 +269,7 @@ export function entityFromSummary(s: EntitySummary, all: EntitySummary[]): Entit
     manufacturer: "",
     modelNumber: "",
     notes: "",
+    notifyWarrantyExpiration: false,
     purchaseDate: "",
     purchaseFrom: "",
     serialNumber: "",
