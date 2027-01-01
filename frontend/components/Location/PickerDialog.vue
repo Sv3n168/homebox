@@ -25,31 +25,36 @@
           </Button>
         </div>
 
+        <!-- Fork: search results stay ranked by match, so there is nothing to sort then. -->
+        <div v-if="!search && candidates.length > 1" class="flex items-center gap-2">
+          <span class="text-sm text-muted-foreground" aria-hidden="true">{{ $t("locations.sort.label") }}</span>
+          <LocationSortSelect />
+        </div>
+
         <div class="-mx-2 min-h-0 flex-1 overflow-y-auto">
-          <p
-            v-if="!search && favorites.length > 0"
-            class="px-2 pb-1 text-xs font-medium uppercase text-muted-foreground"
-          >
-            {{ $t("box_picker.favorites") }}
-          </p>
-          <button
-            v-for="box in shown"
-            :key="box.id"
-            type="button"
-            class="flex w-full items-center gap-3 rounded-xl p-2 text-left hover:bg-accent"
-            data-testid="box-picker-option"
-            @click="finish(box)"
-          >
-            <MdiStar v-if="places.isPinned(box.id)" class="size-5 shrink-0 text-amber-500" />
-            <MdiArchiveOutline v-else class="size-5 shrink-0 text-muted-foreground" />
-            <span class="min-w-0">
-              <span class="block truncate font-medium">{{ box.name }}</span>
-              <span v-if="box.treeString !== box.name" class="block truncate text-xs text-muted-foreground">
-                {{ box.treeString.replaceAll(" > ", " › ") }}
+          <template v-for="group in groups" :key="group.key">
+            <p v-if="group.title" class="px-2 pb-1 pt-2 text-xs font-medium uppercase text-muted-foreground first:pt-0">
+              {{ group.title }}
+            </p>
+            <button
+              v-for="box in group.boxes"
+              :key="box.id"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl p-2 text-left hover:bg-accent"
+              data-testid="box-picker-option"
+              @click="finish(box)"
+            >
+              <MdiStar v-if="places.isPinned(box.id)" class="size-5 shrink-0 text-amber-500" />
+              <MdiArchiveOutline v-else class="size-5 shrink-0 text-muted-foreground" />
+              <span class="min-w-0">
+                <span class="block truncate font-medium">{{ box.name }}</span>
+                <span v-if="box.treeString !== box.name" class="block truncate text-xs text-muted-foreground">
+                  {{ box.treeString.replaceAll(" > ", " › ") }}
+                </span>
               </span>
-            </span>
-          </button>
-          <p v-if="shown.length === 0" class="px-2 py-4 text-center text-sm text-muted-foreground">
+            </button>
+          </template>
+          <p v-if="groups.length === 0" class="px-2 py-4 text-center text-sm text-muted-foreground">
             {{ $t("box_picker.none") }}
           </p>
         </div>
@@ -69,6 +74,8 @@
   import { Button } from "@/components/ui/button";
   import { Input } from "@/components/ui/input";
   import { toast } from "@/components/ui/sonner";
+  import LocationSortSelect from "~/components/Location/SortSelect.vue";
+  import { sortLocations } from "~~/lib/places/sort";
   import { parseLabel } from "~/lib/places/resolve";
   import type { PickedBox } from "~/composables/use-box-picker";
 
@@ -80,27 +87,51 @@
   const { state, finish } = useBoxPicker();
   const places = usePlaces();
   const boxes = useFlatLocations();
+  const locationStore = useLocationStore();
+  const sort = useLocationSort();
   const search = ref("");
 
   watch(
     () => state.open,
     open => {
-      if (open) search.value = "";
+      if (!open) return;
+      search.value = "";
+      // The tree carries no dates; "newest first" takes them from the location list.
+      locationStore.ensureLocationsFetched();
     }
   );
+
+  const createdAt = computed(() => new Map(locationStore.allLocations.map(l => [l.id, l.createdAt])));
 
   const candidates = computed(() => boxes.value.filter(b => !state.exclude.includes(b.id)));
 
-  const favorites = computed(() =>
-    places.favorites.value.map(id => candidates.value.find(b => b.id === id)).filter((b): b is PickedBox => !!b)
+  const sorted = computed(() =>
+    sortLocations(
+      candidates.value.map(box => ({ ...box, createdAt: createdAt.value.get(box.id) ?? new Date(0) })),
+      sort.value
+    )
   );
 
-  const shown = computed<PickedBox[]>(() => {
-    if (!search.value) {
-      const rest = candidates.value.filter(b => !places.favorites.value.includes(b.id));
-      return [...favorites.value, ...rest];
+  type Group = { key: string; title: string; boxes: PickedBox[] };
+
+  const groups = computed<Group[]>(() => {
+    let list: Group[];
+    if (search.value) {
+      const hits = fuzzysort.go(search.value, candidates.value, { keys: ["name", "treeString"] }).map(r => r.obj);
+      list = [{ key: "hits", title: "", boxes: hits }];
+    } else {
+      const ids = new Set(places.favorites.value);
+      const favorites = sorted.value.filter(b => ids.has(b.id));
+      list = [
+        { key: "favorites", title: t("box_picker.favorites"), boxes: favorites },
+        {
+          key: "others",
+          title: favorites.length > 0 ? t("box_picker.others") : "",
+          boxes: sorted.value.filter(b => !ids.has(b.id)),
+        },
+      ];
     }
-    return fuzzysort.go(search.value, candidates.value, { keys: ["name", "treeString"] }).map(r => r.obj);
+    return list.filter(g => g.boxes.length > 0);
   });
 
   let busy = false;
