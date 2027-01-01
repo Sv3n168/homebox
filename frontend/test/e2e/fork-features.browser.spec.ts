@@ -9,10 +9,11 @@ import { expect, test } from "@playwright/test";
 const EMAIL = "demo@example.com";
 const PASSWORD = "demodemo";
 
-type Entity = { quantity: number; lentTo?: string; tags?: unknown[]; parent?: { id: string } | null };
+type Entity = { quantity: number; lentTo?: string; tags?: unknown[]; parent?: { id: string; name: string } | null };
 type Api = {
   create: (body: Record<string, unknown>) => Promise<{ id: string; name: string }>;
   get: (id: string) => Promise<Entity>;
+  inbox: () => Promise<{ id: string } | undefined>;
   exists: (id: string) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   update: (id: string, patch: Record<string, unknown>) => Promise<void>;
@@ -49,6 +50,13 @@ async function api(request: APIRequestContext): Promise<Api> {
       const res = await request.get(`/api/v1/entities/${id}`, { headers });
       expect(res.ok()).toBeTruthy();
       return res.json();
+    },
+    async inbox() {
+      const res = await request.get("/api/v1/entities?isLocation=true&filterChildren=false", { headers });
+      expect(res.ok()).toBeTruthy();
+      const body = await res.json();
+      const locations: { id: string; name: string }[] = body.items ?? body;
+      return locations.find(l => l.name === "Unsortiert");
     },
     async exists(id) {
       return (await request.get(`/api/v1/entities/${id}`, { headers })).ok();
@@ -304,6 +312,36 @@ test.describe("Fork features", () => {
 
     await page.reload();
     await expect(cards).toHaveText([/Box 10 /, /Box 2 /, /Box 1 /]);
+  });
+
+  test("boxes in the picker of the sort page can be sorted", async ({ page, request }) => {
+    const a = await api(request);
+    const id = uid();
+    // The page uses the first "Unsortiert"; another browser may have made one at the same time.
+    if (!(await a.inbox())) await a.create({ name: "Unsortiert", entityTypeId: a.locationType });
+    const lamp = await a.create({ name: `Lamp ${id}`, entityTypeId: a.itemType, parentId: (await a.inbox())!.id });
+    const room = await a.create({ name: `Room ${id}`, entityTypeId: a.locationType });
+    for (const name of [`🎁 Box 10 ${id}`, `🧺 Box 1 ${id}`, `🛢️Box 2 ${id}`]) {
+      await a.create({ name, entityTypeId: a.locationType, parentId: room.id });
+    }
+
+    await login(page, request);
+    await page.goto("/sort");
+    await page.getByTestId("sort-row").filter({ hasText: lamp.name }).getByTestId("sort-into").click();
+    const picker = page.getByRole("dialog");
+    const boxes = picker.getByTestId("box-picker-option").filter({ hasText: new RegExp(`Box \\d+ ${id}`) });
+    await expect(boxes).toHaveText([/Box 1 /, /Box 2 /, /Box 10 /]);
+
+    await picker.getByTestId("location-sort").click();
+    await page.getByRole("option", { name: "Newest first" }).click();
+    await expect(boxes).toHaveText([/Box 2 /, /Box 1 /, /Box 10 /]);
+    await picker.getByTestId("location-sort").click();
+    await page.getByRole("option", { name: "Name Z–A" }).click();
+    await expect(boxes).toHaveText([/Box 10 /, /Box 2 /, /Box 1 /]);
+
+    // The picker stayed open and still picks.
+    await boxes.first().click();
+    await expect.poll(async () => (await a.get(lamp.id)).parent?.name ?? "").toBe(`🎁 Box 10 ${id}`);
   });
 
   test("places with sub-locations list them first and fold their own items", async ({ page, request }) => {

@@ -43,6 +43,7 @@
         "none": "No box found",
         "not_a_box": "This label doesn't belong to a box",
         "not_a_label": "Not a Homebox label",
+        "others": "Other boxes",
         "same_box": "That's the box it is already in",
         "scan": "Scan box",
         "search": "Search box…",
