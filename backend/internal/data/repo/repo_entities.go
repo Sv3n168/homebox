@@ -2026,7 +2026,7 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		q.SetWarrantyExpires(t)
 	}
 	if !data.KeepLending {
-		applyLending(q, EntityLending{LentTo: data.LentTo, LentDate: data.LentDate, LentReturnDate: data.LentReturnDate})
+		applyLending(q, &EntityLending{LentTo: data.LentTo, LentDate: data.LentDate, LentReturnDate: data.LentReturnDate})
 	}
 
 	if data.EntityTypeID != uuid.Nil {
@@ -2321,9 +2321,7 @@ func (r *EntityRepository) Patch(ctx context.Context, gid, id uuid.UUID, data En
 		q.SetQuantity(*data.Quantity)
 	}
 
-	if data.Lending != nil {
-		applyLending(q, *data.Lending)
-	}
+	applyLending(q, data.Lending)
 
 	switch {
 	case data.LocationID != uuid.Nil:
@@ -2505,7 +2503,11 @@ func (r *EntityRepository) GetAllCustomFieldNames(ctx context.Context, gid uuid.
 
 // applyLending writes the lending fields. Not lent (empty LentTo) always
 // clears the dates too, so a returned entity carries no stale loan data.
-func applyLending(q *ent.EntityUpdate, l EntityLending) {
+// nil leaves the lending as it is.
+func applyLending(q *ent.EntityUpdate, l *EntityLending) {
+	if l == nil {
+		return
+	}
 	lentTo := strings.TrimSpace(l.LentTo)
 	if lentTo == "" {
 		q.ClearLentTo().ClearLentDate().ClearLentReturnDate()
