@@ -88,9 +88,9 @@ type (
 
 	EntityFieldData struct {
 		ID           uuid.UUID `json:"id,omitempty"`
-		Type         string    `json:"type"`
-		Name         string    `json:"name"`
-		TextValue    string    `json:"textValue"`
+		Type         string    `json:"type"         validate:"entity_field_type"`
+		Name         string    `json:"name"         validate:"required,max_bytes=255"`
+		TextValue    string    `json:"textValue"    validate:"max_bytes=500"`
 		NumberValue  int       `json:"numberValue"`
 		BooleanValue bool      `json:"booleanValue"`
 	}
@@ -112,7 +112,8 @@ type (
 		Manufacturer string `json:"manufacturer" validate:"max=255" extensions:"x-nullable,x-omitempty"`
 
 		// Edges
-		TagIDs []uuid.UUID `json:"tagIds"`
+		TagIDs []uuid.UUID       `json:"tagIds"`
+		Fields []EntityFieldData `json:"fields,omitempty" validate:"dive" extensions:"x-nullable,x-omitempty"`
 	}
 
 	EntityUpdate struct {
@@ -141,7 +142,7 @@ type (
 		Notes string `json:"notes"`
 		// Edges
 		TagIDs        []uuid.UUID       `json:"tagIds"`
-		Fields        []EntityFieldData `json:"fields"`
+		Fields        []EntityFieldData `json:"fields"        validate:"dive"`
 		AssetID       AssetID           `json:"assetId"       swaggertype:"string"`
 		Quantity      float64           `json:"quantity"`
 		PurchasePrice float64           `json:"purchasePrice" extensions:"x-nullable,x-omitempty"`
@@ -156,7 +157,8 @@ type (
 		Archived                 bool      `json:"archived"`
 		SyncChildEntityLocations bool      `json:"syncChildEntityLocations"`
 		// Warranty
-		LifetimeWarranty bool `json:"lifetimeWarranty"`
+		LifetimeWarranty         bool `json:"lifetimeWarranty"`
+		NotifyWarrantyExpiration bool `json:"notifyWarrantyExpiration"`
 	}
 
 	EntityPatch struct {
@@ -193,7 +195,11 @@ type (
 		PurchasePrice float64 `json:"purchasePrice"`
 
 		// Edges
-		Parent     *EntitySummary     `json:"parent,omitempty"     extensions:"x-nullable,x-omitempty"`
+		Parent *EntitySummary `json:"parent,omitempty" extensions:"x-nullable,x-omitempty"`
+		// Location is set only when this entity has its own location, i.e. it is
+		// stored somewhere other than its parent item. Unlike EntityOut.Location
+		// it is not resolved, which would cost an ancestor walk per row.
+		Location   *EntitySummary     `json:"location,omitempty"   extensions:"x-nullable,x-omitempty"`
 		EntityType *EntityTypeSummary `json:"entityType,omitempty" extensions:"x-nullable,x-omitempty"`
 		Tags       []TagSummary       `json:"tags"`
 
@@ -213,6 +219,9 @@ type (
 	}
 
 	EntityOut struct {
+		// Embedded first: swag merges fields in order, so the Parent and Location
+		// below must come after it to keep their own docs in the generated spec.
+		EntitySummary
 		Parent *EntitySummary `json:"parent,omitempty" extensions:"x-nullable,x-omitempty"`
 		// Location is resolved: this entity's own location, else the nearest
 		// location ancestor. Read-only — write via LocationID.
@@ -221,8 +230,7 @@ type (
 		// inherited. Same name as the EntityUpdate field so a GET/PUT round trip
 		// doesn't pin an inherited location or drop an explicit one.
 		LocationID *uuid.UUID `json:"locationId,omitempty" extensions:"x-nullable,x-omitempty"`
-		EntitySummary
-		AssetID AssetID `json:"assetId,string"`
+		AssetID    AssetID    `json:"assetId,string"`
 
 		SyncChildEntityLocations bool `json:"syncChildEntityLocations"`
 
@@ -231,9 +239,10 @@ type (
 		Manufacturer string `json:"manufacturer"`
 
 		// Warranty
-		LifetimeWarranty bool       `json:"lifetimeWarranty"`
-		WarrantyExpires  types.Date `json:"warrantyExpires"`
-		WarrantyDetails  string     `json:"warrantyDetails"`
+		LifetimeWarranty         bool       `json:"lifetimeWarranty"`
+		WarrantyExpires          types.Date `json:"warrantyExpires"`
+		WarrantyDetails          string     `json:"warrantyDetails"`
+		NotifyWarrantyExpiration bool       `json:"notifyWarrantyExpiration"`
 
 		// Purchase
 		PurchaseDate types.Date `json:"purchaseDate"`
@@ -272,6 +281,12 @@ func mapEntitySummary(e *ent.Entity) EntitySummary {
 		parent = &p
 	}
 
+	var location *EntitySummary
+	if e.Edges.Location != nil {
+		l := mapEntitySummary(e.Edges.Location)
+		location = &l
+	}
+
 	var et *EntityTypeSummary
 	if e.Edges.EntityType != nil {
 		s := mapEntityTypeSummary(e.Edges.EntityType)
@@ -307,6 +322,7 @@ func mapEntitySummary(e *ent.Entity) EntitySummary {
 
 		// Edges
 		Parent:     parent,
+		Location:   location,
 		EntityType: et,
 		Tags:       tags,
 
@@ -378,6 +394,7 @@ func mapEntityOut(e *ent.Entity) EntityOut {
 		LifetimeWarranty:         e.LifetimeWarranty,
 		WarrantyExpires:          types.DateFromDBTime(e.WarrantyExpires),
 		WarrantyDetails:          e.WarrantyDetails,
+		NotifyWarrantyExpiration: e.NotifyWarrantyExpiration,
 		SyncChildEntityLocations: e.SyncChildEntityLocations,
 
 		// Identification
@@ -403,7 +420,29 @@ func mapEntityOut(e *ent.Entity) EntityOut {
 	}
 }
 
-// resolveDefaultEntityType finds or creates the default entity type for a group.
+// GetWarrantyExpiringOn returns the entities in a group whose warranty expires
+// on the given date and that have opted in to warranty-expiration notifications.
+func (r *EntityRepository) GetWarrantyExpiringOn(ctx context.Context, gid uuid.UUID, dt types.Date) ([]EntityOut, error) {
+	start := dt.Time()
+	end := start.AddDate(0, 0, 1)
+
+	entities, err := r.db.Entity.Query().
+		Where(
+			entity.HasGroupWith(group.ID(gid)),
+			entity.NotifyWarrantyExpiration(true),
+			entity.LifetimeWarranty(false),
+			entity.WarrantyExpiresGTE(start),
+			entity.WarrantyExpiresLT(end),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return mapEach(entities, mapEntityOut), nil
+}
+
+// resolveDefaultEntityType finds or creates the default location entity type for a group.
 func (r *EntityRepository) resolveDefaultEntityType(ctx context.Context, gid uuid.UUID, isLocation bool) (uuid.UUID, error) {
 	ctx, span := entityTracer().Start(ctx, "repo.EntityRepository.resolveDefaultEntityType",
 		trace.WithAttributes(
@@ -485,6 +524,10 @@ func (r *EntityRepository) getOneTx(ctx context.Context, tx *ent.Tx, where ...pr
 		WithGroup().
 		WithChildren(func(eq *ent.EntityQuery) {
 			eq.WithEntityType()
+			// Match the case-insensitive name order of the locations tree.
+			eq.Order(func(s *sql.Selector) {
+				s.OrderBy(sql.Lower(s.C(entity.FieldName)), s.C(entity.FieldID))
+			})
 		}).
 		WithAttachments().
 		Only(ctx)
@@ -610,8 +653,25 @@ func (r *EntityRepository) GetOneByGroup(ctx context.Context, gid, id uuid.UUID)
 	defer span.End()
 
 	out, err := r.getOne(ctx, entity.ID(id), entity.HasGroupWith(group.ID(gid)))
-	recordSpanError(span, err)
-	return out, err
+	if err != nil {
+		recordSpanError(span, err)
+		return out, err
+	}
+
+	// Child locations need the same item count the location list returns,
+	// so their cards on the location page can show it.
+	if len(out.Children) > 0 {
+		ids := lo.Map(out.Children, func(c EntitySummary, _ int) uuid.UUID { return c.ID })
+		counts, cErr := r.getChildItemCounts(ctx, gid, ids)
+		if cErr != nil {
+			recordSpanError(span, cErr)
+		} else {
+			for i := range out.Children {
+				out.Children[i].ItemCount = counts[out.Children[i].ID]
+			}
+		}
+	}
+	return out, nil
 }
 
 func entityQuerySpanAttrs(gid uuid.UUID, q EntityQuery) []attribute.KeyValue {
@@ -977,7 +1037,12 @@ func (r *EntityRepository) QueryByGroup(ctx context.Context, gid uuid.UUID, q En
 
 	qb = qb.
 		WithTag().
-		WithParent().
+		// The parent's type tells the UI whether to link it as an item or a
+		// location; the location edge is the item's own location (#1688).
+		WithParent(func(eq *ent.EntityQuery) {
+			eq.WithEntityType()
+		}).
+		WithLocation().
 		WithEntityType().
 		WithAttachments(func(aq *ent.AttachmentQuery) {
 			aq.Where(
@@ -1121,7 +1186,12 @@ func (r *EntityRepository) QueryByAssetID(ctx context.Context, gid uuid.UUID, as
 	entities, err := mapEntitiesSummaryErr(
 		qb.Order(ent.Asc(entity.FieldName)).
 			WithTag().
-			WithParent().
+			// Same edges as QueryByGroup, so cards on the asset page show the
+			// own-location badge and link item parents correctly.
+			WithParent(func(eq *ent.EntityQuery) {
+				eq.WithEntityType()
+			}).
+			WithLocation().
 			WithEntityType().
 			All(ctx),
 	)
@@ -1299,6 +1369,7 @@ func (r *EntityRepository) Create(ctx context.Context, gid uuid.UUID, data Entit
 			attribute.Bool("entity.parent_id.set", data.ParentID != uuid.Nil),
 			attribute.Bool("entity.entity_type_id.set", data.EntityTypeID != uuid.Nil),
 			attribute.Int("entity.tags.count", len(data.TagIDs)),
+			attribute.Int("entity.fields.count", len(data.Fields)),
 			attribute.Int64("entity.asset_id", int64(data.AssetID)),
 		))
 	defer span.End()
@@ -1331,7 +1402,31 @@ func (r *EntityRepository) Create(ctx context.Context, gid uuid.UUID, data Entit
 		return EntityOut{}, err
 	}
 
-	q := r.db.Entity.Create().
+	entityTypeID := data.EntityTypeID
+	if entityTypeID == uuid.Nil {
+		// Resolve through the pool before holding a transaction connection.
+		entityTypeID, err = r.resolveDefaultEntityType(ctx, gid, false)
+		if err != nil {
+			recordSpanError(span, err)
+			return EntityOut{}, err
+		}
+	}
+
+	tx, err := r.db.Tx(ctx)
+	if err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil {
+				log.Warn().Err(rollbackErr).Msg("failed to rollback transaction during entity creation")
+			}
+		}
+	}()
+
+	q := tx.Entity.Create().
 		SetImportRef(data.ImportRef).
 		SetName(data.Name).
 		SetQuantity(data.Quantity).
@@ -1349,17 +1444,7 @@ func (r *EntityRepository) Create(ctx context.Context, gid uuid.UUID, data Entit
 		q.SetLocationID(locationOverride)
 	}
 
-	if data.EntityTypeID != uuid.Nil {
-		q.SetEntityTypeID(data.EntityTypeID)
-	} else {
-		// Auto-resolve default "Item" entity type for the group
-		etID, err := r.resolveDefaultEntityType(ctx, gid, false)
-		if err != nil {
-			recordSpanError(span, err)
-			return EntityOut{}, err
-		}
-		q.SetEntityTypeID(etID)
-	}
+	q.SetEntityTypeID(entityTypeID)
 
 	if len(data.TagIDs) > 0 {
 		q.AddTagIDs(data.TagIDs...)
@@ -1370,6 +1455,32 @@ func (r *EntityRepository) Create(ctx context.Context, gid uuid.UUID, data Entit
 		recordSpanError(span, err)
 		return EntityOut{}, err
 	}
+
+	for _, field := range data.Fields {
+		builder := tx.EntityField.Create().
+			SetEntityID(result.ID).
+			SetType(entityfield.Type(field.Type)).
+			SetName(field.Name)
+		switch field.Type {
+		case "number":
+			builder.SetNumberValue(field.NumberValue)
+		case "boolean":
+			builder.SetBooleanValue(field.BooleanValue)
+		default:
+			builder.SetTextValue(field.TextValue)
+		}
+		if _, err = builder.Save(ctx); err != nil {
+			wrapped := fmt.Errorf("failed to create field %s: %w", field.Name, err)
+			recordSpanError(span, wrapped)
+			return EntityOut{}, wrapped
+		}
+	}
+
+	if err = tx.Commit(); err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
+	committed = true
 
 	span.SetAttributes(
 		attribute.String("entity.id", result.ID.String()),
@@ -1518,12 +1629,19 @@ func (r *EntityRepository) CreateFromTemplate(ctx context.Context, gid uuid.UUID
 		fieldsCtx, fieldsSpan := entityTracer().Start(ctx, "repo.EntityRepository.CreateFromTemplate.fields",
 			trace.WithAttributes(attribute.Int("fields.count", len(data.Fields))))
 		for _, field := range data.Fields {
-			_, err = tx.EntityField.Create().
+			fieldBuilder := tx.EntityField.Create().
 				SetEntityID(newEntityID).
 				SetType(entityfield.Type(field.Type)).
-				SetName(field.Name).
-				SetTextValue(field.TextValue).
-				Save(fieldsCtx)
+				SetName(field.Name)
+			switch field.Type {
+			case "number":
+				fieldBuilder.SetNumberValue(field.NumberValue)
+			case "boolean":
+				fieldBuilder.SetBooleanValue(field.BooleanValue)
+			default:
+				fieldBuilder.SetTextValue(field.TextValue)
+			}
+			_, err = fieldBuilder.Save(fieldsCtx)
 			if err != nil {
 				wrapped := fmt.Errorf("failed to create field %s: %w", field.Name, err)
 				recordSpanError(fieldsSpan, wrapped)
@@ -1854,7 +1972,21 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 	}
 	span.SetAttributes(attribute.Bool("entity.location_override.set", locationOverride != uuid.Nil))
 
-	q := r.db.Entity.Update().Where(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid))).
+	tx, err := r.db.Tx(ctx)
+	if err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if err := tx.Rollback(); err != nil {
+				log.Warn().Err(err).Msg("failed to rollback transaction during entity update")
+			}
+		}
+	}()
+
+	q := tx.Entity.Update().Where(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid))).
 		SetName(data.Name).
 		SetDescription(data.Description).
 		SetSerialNumber(data.SerialNumber).
@@ -1868,6 +2000,7 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		SetSoldNotes(data.SoldNotes).
 		SetNotes(data.Notes).
 		SetLifetimeWarranty(data.LifetimeWarranty).
+		SetNotifyWarrantyExpiration(data.NotifyWarrantyExpiration).
 		SetInsured(data.Insured).
 		SetWarrantyDetails(data.WarrantyDetails).
 		SetQuantity(data.Quantity).
@@ -1893,45 +2026,12 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		q.SetWarrantyExpires(t)
 	}
 	if !data.KeepLending {
-		applyLending(q, EntityLending{LentTo: data.LentTo, LentDate: data.LentDate, LentReturnDate: data.LentReturnDate})
+		applyLending(q, &EntityLending{LentTo: data.LentTo, LentDate: data.LentDate, LentReturnDate: data.LentReturnDate})
 	}
 
 	if data.EntityTypeID != uuid.Nil {
 		q.SetEntityTypeID(data.EntityTypeID)
 	}
-
-	tagsCtx, tagsSpan := entityTracer().Start(ctx, "repo.EntityRepository.UpdateByGroup.tags")
-	currentTags, err := r.db.Entity.Query().
-		Where(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid))).
-		QueryTag().All(tagsCtx)
-	if err != nil {
-		recordSpanError(tagsSpan, err)
-		tagsSpan.End()
-		recordSpanError(span, err)
-		return EntityOut{}, err
-	}
-
-	set := newIDSet(currentTags)
-
-	added := 0
-	for _, l := range data.TagIDs {
-		if set.Contains(l) {
-			set.Remove(l)
-			continue
-		}
-		q.AddTagIDs(l)
-		added++
-	}
-
-	removed := set.Len()
-	if removed > 0 {
-		q.RemoveTagIDs(set.Slice()...)
-	}
-	tagsSpan.SetAttributes(
-		attribute.Int("tags.added.count", added),
-		attribute.Int("tags.removed.count", removed),
-	)
-	tagsSpan.End()
 
 	if parentID != uuid.Nil {
 		q.SetParentID(parentID)
@@ -1945,6 +2045,9 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		q.ClearLocation()
 	}
 
+	// This write must stay the first statement in the transaction. On SQLite, a
+	// transaction that reads first has to upgrade its lock to write, which fails
+	// with "database is locked" when saves overlap instead of waiting.
 	_, execSpan := entityTracer().Start(ctx, "repo.EntityRepository.UpdateByGroup.exec")
 	err = q.Exec(ctx)
 	if err != nil {
@@ -1955,12 +2058,17 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 	}
 	execSpan.End()
 
+	if err := patchSyncTags(ctx, tx, gid, data.ID, data.TagIDs); err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
+
 	// Sync means "children have no location of their own", so drop theirs.
 	// Only the location column: touching parent here is what flattened the
 	// hierarchy on every save before #1591.
 	if data.SyncChildEntityLocations {
 		syncCtx, syncSpan := entityTracer().Start(ctx, "repo.EntityRepository.UpdateByGroup.syncChildLocations")
-		cleared, err := clearChildLocationOverrides(syncCtx, r.db.Entity, gid, data.ID)
+		cleared, err := clearChildLocationOverrides(syncCtx, tx.Entity, gid, data.ID)
 		if err != nil {
 			recordSpanError(syncSpan, err)
 			syncSpan.End()
@@ -1969,18 +2077,43 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		}
 		syncSpan.SetAttributes(attribute.Int("children.location_overrides.cleared", cleared))
 		syncSpan.End()
+	} else if _, err := reconcileChildLocationOverrides(ctx, tx.Entity, tx.EntityType, gid, data.ID, data.EntityTypeID); err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
 	}
 
+	if err := syncEntityFieldsTx(ctx, tx, gid, data.ID, data.Fields); err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		recordSpanError(span, err)
+		return EntityOut{}, err
+	}
+	committed = true
+
+	r.publishMutationEvent(gid)
+	// Fetch the returned record scoped to the caller's group. The update above is
+	// group-scoped and a no-op across tenants, so an unscoped GetOne would return
+	// another group's entity in the response body. GetOneByGroup returns not-found
+	// for a foreign entity, matching the 404 behavior of GET/DELETE.
+	out, err := r.GetOneByGroup(ctx, gid, data.ID)
+	recordSpanError(span, err)
+	return out, err
+}
+
+func syncEntityFieldsTx(ctx context.Context, tx *ent.Tx, gid, entityID uuid.UUID, inputFields []EntityFieldData) error {
 	fieldsCtx, fieldsSpan := entityTracer().Start(ctx, "repo.EntityRepository.UpdateByGroup.fields",
-		trace.WithAttributes(attribute.Int("fields.input.count", len(data.Fields))))
-	fields, err := r.db.EntityField.Query().
-		Where(entityfield.HasEntityWith(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid)))).
+		trace.WithAttributes(attribute.Int("fields.input.count", len(inputFields))))
+	defer fieldsSpan.End()
+
+	fields, err := tx.EntityField.Query().
+		Where(entityfield.HasEntityWith(entity.ID(entityID), entity.HasGroupWith(group.ID(gid)))).
 		All(fieldsCtx)
 	if err != nil {
 		recordSpanError(fieldsSpan, err)
-		fieldsSpan.End()
-		recordSpanError(span, err)
-		return EntityOut{}, err
+		return err
 	}
 
 	fieldIds := newIDSet(fields)
@@ -1989,10 +2122,10 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 	createdFields := 0
 	updatedFields := 0
 	// Update Existing Fields
-	for _, f := range data.Fields {
+	for _, f := range inputFields {
 		if f.ID == uuid.Nil {
-			_, err = r.db.EntityField.Create().
-				SetEntityID(data.ID).
+			_, err = tx.EntityField.Create().
+				SetEntityID(entityID).
 				SetType(entityfield.Type(f.Type)).
 				SetName(f.Name).
 				SetTextValue(f.TextValue).
@@ -2001,17 +2134,15 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 				Save(fieldsCtx)
 			if err != nil {
 				recordSpanError(fieldsSpan, err)
-				fieldsSpan.End()
-				recordSpanError(span, err)
-				return EntityOut{}, err
+				return err
 			}
 			createdFields++
 		}
 
-		opt := r.db.EntityField.Update().
+		opt := tx.EntityField.Update().
 			Where(
 				entityfield.ID(f.ID),
-				entityfield.HasEntityWith(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid))),
+				entityfield.HasEntityWith(entity.ID(entityID), entity.HasGroupWith(group.ID(gid))),
 			).
 			SetType(entityfield.Type(f.Type)).
 			SetName(f.Name).
@@ -2022,28 +2153,23 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		_, err = opt.Save(fieldsCtx)
 		if err != nil {
 			recordSpanError(fieldsSpan, err)
-			fieldsSpan.End()
-			recordSpanError(span, err)
-			return EntityOut{}, err
+			return err
 		}
 		updatedFields++
 
 		fieldIds.Remove(f.ID)
-		continue
 	}
 
 	deletedFields := 0
 	if fieldIds.Len() > 0 {
-		deletedFields, err = r.db.EntityField.Delete().
+		deletedFields, err = tx.EntityField.Delete().
 			Where(
 				entityfield.IDIn(fieldIds.Slice()...),
-				entityfield.HasEntityWith(entity.ID(data.ID), entity.HasGroupWith(group.ID(gid))),
+				entityfield.HasEntityWith(entity.ID(entityID), entity.HasGroupWith(group.ID(gid))),
 			).Exec(fieldsCtx)
 		if err != nil {
 			recordSpanError(fieldsSpan, err)
-			fieldsSpan.End()
-			recordSpanError(span, err)
-			return EntityOut{}, err
+			return err
 		}
 	}
 	fieldsSpan.SetAttributes(
@@ -2051,16 +2177,7 @@ func (r *EntityRepository) UpdateByGroup(ctx context.Context, gid uuid.UUID, dat
 		attribute.Int("fields.updated.count", updatedFields),
 		attribute.Int("fields.deleted.count", deletedFields),
 	)
-	fieldsSpan.End()
-
-	r.publishMutationEvent(gid)
-	// Fetch the returned record scoped to the caller's group. The update above is
-	// group-scoped and a no-op across tenants, so an unscoped GetOne would return
-	// another group's entity in the response body. GetOneByGroup returns not-found
-	// for a foreign entity, matching the 404 behavior of GET/DELETE.
-	out, err := r.GetOneByGroup(ctx, gid, data.ID)
-	recordSpanError(span, err)
-	return out, err
+	return nil
 }
 
 func (r *EntityRepository) GetAllZeroImportRef(ctx context.Context, gid uuid.UUID) ([]uuid.UUID, error) {
@@ -2204,9 +2321,7 @@ func (r *EntityRepository) Patch(ctx context.Context, gid, id uuid.UUID, data En
 		q.SetQuantity(*data.Quantity)
 	}
 
-	if data.Lending != nil {
-		applyLending(q, *data.Lending)
-	}
+	applyLending(q, data.Lending)
 
 	switch {
 	case data.LocationID != uuid.Nil:
@@ -2291,6 +2406,11 @@ func (r *EntityRepository) Patch(ctx context.Context, gid, id uuid.UUID, data En
 		}
 	}
 
+	if _, err := reconcileChildLocationOverrides(ctx, tx.Entity, tx.EntityType, gid, id, data.EntityTypeID); err != nil {
+		recordSpanError(span, err)
+		return err
+	}
+
 	// A parent change deliberately leaves children alone: they stay attached
 	// to this entity and follow it through the ancestor chain (#1591).
 
@@ -2364,6 +2484,7 @@ func (r *EntityRepository) GetAllCustomFieldNames(ctx context.Context, gid uuid.
 		).
 		QueryFields().
 		Unique(true).
+		Order(ent.Asc(entityfield.FieldName)).
 		Select(entityfield.FieldName).
 		Scan(ctx, &fields)
 	if err != nil {
@@ -2382,7 +2503,11 @@ func (r *EntityRepository) GetAllCustomFieldNames(ctx context.Context, gid uuid.
 
 // applyLending writes the lending fields. Not lent (empty LentTo) always
 // clears the dates too, so a returned entity carries no stale loan data.
-func applyLending(q *ent.EntityUpdate, l EntityLending) {
+// nil leaves the lending as it is.
+func applyLending(q *ent.EntityUpdate, l *EntityLending) {
+	if l == nil {
+		return
+	}
 	lentTo := strings.TrimSpace(l.LentTo)
 	if lentTo == "" {
 		q.ClearLentTo().ClearLentDate().ClearLentReturnDate()
@@ -2829,7 +2954,12 @@ func (r *EntityRepository) GetAllContainers(ctx context.Context, gid uuid.UUID, 
 					child.entity_children = e.id
 					AND child.archived = false
 					AND ct.is_location = false
-			) as item_count
+			) as item_count,
+			et.id,
+			et.name,
+			et.is_location,
+			et.color,
+			et.icon
 		FROM
 			entities e
 		JOIN
@@ -2860,8 +2990,12 @@ func (r *EntityRepository) GetAllContainers(ctx context.Context, gid uuid.UUID, 
 		var ct EntityOutCount
 
 		var maybeCount *float64
+		var et EntityTypeSummary
 
-		err := rows.Scan(&ct.ID, &ct.Name, &ct.Description, &ct.CreatedAt, &ct.UpdatedAt, &maybeCount)
+		err := rows.Scan(
+			&ct.ID, &ct.Name, &ct.Description, &ct.CreatedAt, &ct.UpdatedAt, &maybeCount,
+			&et.ID, &et.Name, &et.IsLocation, &et.Color, &et.Icon,
+		)
 		if err != nil {
 			recordSpanError(span, err)
 			return nil, err
@@ -2870,6 +3004,7 @@ func (r *EntityRepository) GetAllContainers(ctx context.Context, gid uuid.UUID, 
 		if maybeCount != nil {
 			ct.ItemCount = *maybeCount
 		}
+		ct.EntityType = &et
 
 		list = append(list, ct)
 	}
@@ -3090,6 +3225,8 @@ type TreeItem struct {
 	ID       uuid.UUID   `json:"id"`
 	Name     string      `json:"name"`
 	Type     string      `json:"type"`
+	Color    *string     `json:"color,omitempty" extensions:"x-nullable,x-omitempty"`
+	Icon     *string     `json:"icon,omitempty"  extensions:"x-nullable,x-omitempty"`
 	Children []*TreeItem `json:"children"`
 }
 
@@ -3097,6 +3234,8 @@ type FlatTreeItem struct {
 	ID       uuid.UUID
 	Name     string
 	Type     string
+	Color    *string
+	Icon     *string
 	ParentID uuid.UUID
 	Level    int
 }
@@ -3192,13 +3331,15 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 	defer span.End()
 
 	query := `
-		WITH recursive entity_tree(id, NAME, parent_id, level, node_type) AS
+		WITH recursive entity_tree(id, NAME, parent_id, level, node_type, color, icon) AS
 		(
 			SELECT  e.id,
 					e.NAME,
 					e.entity_children AS parent_id,
 					0 AS level,
-					CASE WHEN et.is_location THEN 'location' ELSE 'item' END AS node_type
+					CASE WHEN et.is_location THEN 'location' ELSE 'item' END AS node_type,
+					et.color as color,
+					et.icon as icon
 			FROM    entities e
 			JOIN    entity_types et ON et.id = e.entity_type_entities
 			WHERE   e.entity_children IS NULL
@@ -3210,7 +3351,9 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 					c.NAME,
 					c.entity_children AS parent_id,
 					level + 1,
-					CASE WHEN ct.is_location THEN 'location' ELSE 'item' END AS node_type
+					CASE WHEN ct.is_location THEN 'location' ELSE 'item' END AS node_type,
+					ct.color as color,
+					ct.icon as icon
 			FROM   entities c
 			JOIN   entity_types ct ON ct.id = c.entity_type_entities
 			JOIN   entity_tree p
@@ -3224,7 +3367,9 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 				 NAME,
 				 level,
 				 parent_id,
-				 node_type
+				 node_type,
+				 color,
+				 icon
 		FROM    (
 					SELECT  *
 					FROM    entity_tree
@@ -3234,7 +3379,8 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 				) tree
 		ORDER BY node_type DESC, -- sort locations before items
 				 level,
-				 lower(NAME)`
+				 lower(NAME),
+				 id`
 
 	if tq.WithItems {
 		// Items hang off their effective location. The base arm uses the
@@ -3258,13 +3404,15 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 		// idx_entities_location to satisfy it, which matches nearly every row
 		// and is even slower.
 		eff := locationOrParentColumn("e")
-		itemQuery := `, item_tree(id, NAME, parent_id, level, node_type) AS
+		itemQuery := `, item_tree(id, NAME, parent_id, level, node_type, color, icon) AS
 		(
 			SELECT  e.id,
 					e.NAME,
 					` + eff + ` as parent_id,
 					0 AS level,
-					'item' AS node_type
+					'item' AS node_type,
+					et.color AS color,
+					et.icon AS icon
 			FROM    entities e
 			JOIN    entity_types et ON et.id = e.entity_type_entities
 			WHERE   et.is_location = false
@@ -3277,7 +3425,9 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 					c.NAME,
 					c.entity_children AS parent_id,
 					level + 1,
-					'item' AS node_type
+					'item' AS node_type,
+					ct.color AS color,
+					ct.icon AS icon
 			FROM    entities c
 			JOIN    entity_types ct ON ct.id = c.entity_type_entities
 			JOIN    item_tree p
@@ -3324,7 +3474,7 @@ func (r *EntityRepository) Tree(ctx context.Context, gid uuid.UUID, tq TreeQuery
 	var flatItems []FlatTreeItem
 	for rows.Next() {
 		var item FlatTreeItem
-		if err := rows.Scan(&item.ID, &item.Name, &item.Level, &item.ParentID, &item.Type); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Level, &item.ParentID, &item.Type, &item.Color, &item.Icon); err != nil {
 			recordSpanError(querySpan, err)
 			querySpan.End()
 			recordSpanError(span, err)
@@ -3365,6 +3515,8 @@ func ConvertEntitiesToTree(items []FlatTreeItem) []TreeItem {
 			ID:       item.ID,
 			Name:     item.Name,
 			Type:     item.Type,
+			Color:    item.Color,
+			Icon:     item.Icon,
 			Children: []*TreeItem{},
 		}
 

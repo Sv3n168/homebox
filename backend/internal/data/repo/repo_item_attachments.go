@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"image"
 	"io"
@@ -310,22 +311,39 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 	ctx, span := otel.Tracer("data").Start(ctx, "repo.AttachmentRepo.Create")
 	defer span.End()
 
-	tx, err := r.db.Tx(ctx)
+	// Get the group ID for the item the attachment is being created for
+	itemGroup, err := r.db.Entity.Query().QueryGroup().Where(group.HasEntitiesWith(entity.ID(itemID))).First(ctx)
+	if err != nil {
+		log.Err(err).Msg("failed to get item group")
+		return nil, err
+	}
+
+	// Upload the file to the storage bucket. Before the transaction, so that a
+	// slow storage does not keep other writers waiting.
+	uploadResult, err := r.UploadFile(ctx, itemGroup, doc)
 	if err != nil {
 		return nil, err
 	}
 
-	// If there is an error during file creation rollback the database
-	defer func() {
-		if v := recover(); v != nil {
-			err := tx.Rollback()
-			if err != nil {
-				return
-			}
-		}
-	}()
+	tx, err := r.db.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Undoes everything on an error or panic; does nothing after the commit.
+	defer func() { _ = tx.Rollback() }()
 
 	bldrId := uuid.New()
+
+	// Fork: matches no row, but takes the write lock with the first statement.
+	// SQLite then waits for other writers (busy_timeout). Reading first and
+	// writing later fails at once with "database is locked" instead.
+	if err := tx.Attachment.Update().
+		Where(attachment.ID(bldrId)).
+		SetUpdatedAt(time.Now()).
+		Exec(ctx); err != nil {
+		log.Err(err).Msg("failed to lock the database for the attachment")
+		return nil, err
+	}
 
 	bldr := tx.Attachment.Create().
 		SetID(bldrId).
@@ -333,7 +351,9 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 		SetUpdatedAt(time.Now()).
 		SetType(typ).
 		SetEntityID(itemID).
-		SetTitle(doc.Title)
+		SetTitle(doc.Title).
+		SetMimeType(uploadResult.ContentType).
+		SetPath(uploadResult.Path)
 
 	if typ == attachment.TypePhoto && primary {
 		bldr = bldr.SetPrimary(true)
@@ -346,10 +366,6 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 			Exec(ctx)
 		if err != nil {
 			log.Err(err).Msg("failed to remove primary from other attachments")
-			err := tx.Rollback()
-			if err != nil {
-				return nil, err
-			}
 			return nil, err
 		}
 	} else if typ == attachment.TypePhoto {
@@ -363,10 +379,6 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 			Count(ctx)
 		if err != nil {
 			log.Err(err).Msg("failed to count attachments")
-			err := tx.Rollback()
-			if err != nil {
-				return nil, err
-			}
 			return nil, err
 		}
 
@@ -375,36 +387,11 @@ func (r *AttachmentRepo) Create(ctx context.Context, itemID uuid.UUID, doc ItemC
 		}
 	}
 
-	// Get the group ID for the item the attachment is being created for
-	itemGroup, err := tx.Entity.Query().QueryGroup().Where(group.HasEntitiesWith(entity.ID(itemID))).First(ctx)
-	if err != nil {
-		log.Err(err).Msg("failed to get item group")
-		err := tx.Rollback()
-		if err != nil {
-			return nil, err
-		}
-		return nil, err
-	}
-
-	// Upload the file to the storage bucket
-	uploadResult, err := r.UploadFile(ctx, itemGroup, doc)
-	if err != nil {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			return nil, rollbackErr
-		}
-		return nil, err
-	}
-
-	bldr = bldr.SetMimeType(uploadResult.ContentType)
-	bldr = bldr.SetPath(uploadResult.Path)
-
+	// Fork: the errors here used to be replaced by the rollback's (nil), so a
+	// file that was not saved was reported as uploaded.
 	attachmentDb, err := bldr.Save(ctx)
 	if err != nil {
 		log.Err(err).Msg("failed to save attachment to database")
-		err = tx.Rollback()
-		if err != nil {
-			return nil, err
-		}
 		return nil, err
 	}
 
@@ -664,6 +651,11 @@ func (r *AttachmentRepo) Rename(ctx context.Context, gid uuid.UUID, id uuid.UUID
 	return r.db.Attachment.UpdateOneID(id).SetTitle(title).Save(ctx)
 }
 
+// ErrThumbnailNotSupported is returned by CreateThumbnail for a file that no
+// thumbnail is made for, such as a PDF. This is expected for documents, so
+// callers log it at debug level, not as an error.
+var ErrThumbnailNotSupported = errors.New("file type is not supported for thumbnail creation")
+
 //nolint:gocyclo
 func (r *AttachmentRepo) CreateThumbnail(ctx context.Context, groupId, attachmentId uuid.UUID, title string, path string) error {
 	ctx, span := otel.Tracer("data").Start(ctx, "repo.AttachmentRepo.CreateThumbnail")
@@ -774,6 +766,18 @@ func (r *AttachmentRepo) CreateThumbnail(ctx context.Context, groupId, attachmen
 		case strings.HasSuffix(title, ".jxl"):
 			contentType = "image/jxl"
 		}
+	}
+
+	// Read the declared dimensions before decoding. Decoded memory scales with
+	// width*height, which the file header sets independently of the compressed
+	// size, so a sub-megabyte image can otherwise force a multi-gigabyte
+	// allocation and take the whole process down.
+	if err := checkThumbnailSourceDimensions(contentType, contentBytes, r.thumbnail.MaxPixels); err != nil {
+		log.Warn().Err(err).Str("title", title).Msg("skipping thumbnail creation")
+		if rbErr := tx.Rollback(); rbErr != nil {
+			return rbErr
+		}
+		return err
 	}
 
 	// Pre-read orientation once for all image types that support it
@@ -892,7 +896,7 @@ func (r *AttachmentRepo) CreateThumbnail(ctx context.Context, groupId, attachmen
 		}
 		att.SetPath(uploadResult.Path)
 	default:
-		return fmt.Errorf("file type %s is not supported for thumbnail creation or document thumnails disabled", title)
+		return fmt.Errorf("%w: %s (or document thumbnails are disabled)", ErrThumbnailNotSupported, title)
 	}
 
 	att.SetMimeType("image/webp")
@@ -1035,6 +1039,50 @@ func (r *AttachmentRepo) UploadFile(ctx context.Context, itemGroup *ent.Group, d
 		Path:        relativePath,
 		ContentType: contentType,
 	}, nil
+}
+
+// checkThumbnailSourceDimensions reads only the header of an image and rejects it
+// when its decoded pixel count exceeds maxPixels. Content types the thumbnail
+// worker does not decode are passed through unchanged. maxPixels <= 0 disables
+// the check.
+func checkThumbnailSourceDimensions(contentType string, data []byte, maxPixels int) error {
+	if maxPixels <= 0 {
+		return nil
+	}
+
+	var (
+		cfg image.Config
+		err error
+	)
+
+	switch {
+	case isImageFile(contentType):
+		cfg, _, err = image.DecodeConfig(bytes.NewReader(data))
+	case contentType == "image/webp":
+		cfg, err = webp.DecodeConfig(bytes.NewReader(data))
+	case contentType == "image/avif":
+		cfg, err = avif.DecodeConfig(bytes.NewReader(data))
+	case contentType == "image/heic" || contentType == "image/heif":
+		cfg, err = heic.DecodeConfig(bytes.NewReader(data))
+	case contentType == "image/jxl":
+		cfg, err = jpegxl.DecodeConfig(bytes.NewReader(data))
+	default:
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to read image dimensions: %w", err)
+	}
+
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return fmt.Errorf("image has invalid dimensions %dx%d", cfg.Width, cfg.Height)
+	}
+
+	if int64(cfg.Width)*int64(cfg.Height) > int64(maxPixels) {
+		return fmt.Errorf("image dimensions %dx%d exceed the %d pixel thumbnail limit", cfg.Width, cfg.Height, maxPixels)
+	}
+
+	return nil
 }
 
 func isImageFile(mimetype string) bool {

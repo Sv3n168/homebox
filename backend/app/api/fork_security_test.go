@@ -28,7 +28,7 @@ func TestAuthRateLimiter_BackoffKeepsGrowingAfterLongLockout(t *testing.T) {
 		}
 		_, ok := l.shouldAllow(key, now)
 		require.True(t, ok)
-		l.record(key, now, false)
+		l.record(key, "", now, false)
 		allowed++
 	}
 	// 40 attempts take hours now, not ~10 minutes per cycle of 11.
@@ -62,7 +62,7 @@ func TestAuthRateLimiter_WaitingOutShortLockoutsDoesNotReset(t *testing.T) {
 			continue
 		}
 		if _, ok := l.shouldAllow(key, now); ok {
-			l.record(key, now, false)
+			l.record(key, "", now, false)
 			tries++
 		}
 		now = now.Add(time.Second)

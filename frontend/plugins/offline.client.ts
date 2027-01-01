@@ -10,6 +10,9 @@ const POLL_INTERVAL_MS = 2 * 60 * 1000;
 const CHECK_INTERVAL_MS = 30 * 1000;
 /** First retry of a failed full download; doubles up to SNAPSHOT_INTERVAL_MS. */
 const RETRY_MIN_MS = 30 * 1000;
+/** Pause between two reloads after a lost connection, doubled while they follow each other. */
+const RECOVER_MIN_MS = 10_000;
+const RECOVER_MAX_MS = 5 * 60_000;
 
 export default defineNuxtPlugin(nuxtApp => {
   if (!offlineStorageAvailable()) {
@@ -88,17 +91,35 @@ export default defineNuxtPlugin(nuxtApp => {
     if (!offlineState.online) offlineHooks.probe();
   }, POLL_INTERVAL_MS);
 
+  // Reload what was shown from the device copy, and catch up on a failed
+  // download. If one request keeps failing while the others get through, each
+  // reload ends offline and online again and would start the next one at once,
+  // hundreds of requests a second. So reloads in a row wait longer and longer.
+  let recoveredAt = 0;
+  let recoverPause = RECOVER_MIN_MS;
+  let recoverTimer: ReturnType<typeof setTimeout> | undefined;
+  const recover = () => {
+    clearTimeout(recoverTimer);
+    const since = Date.now() - recoveredAt;
+    if (since < recoverPause) {
+      recoverTimer = setTimeout(() => offlineState.online && recover(), recoverPause - since);
+      return;
+    }
+    recoverPause = since < recoverPause * 2 ? Math.min(recoverPause * 2, RECOVER_MAX_MS) : RECOVER_MIN_MS;
+    recoveredAt = Date.now();
+    // A full download only when one is due or the last one failed.
+    sync(snapshotFailures > 0);
+    refreshNuxtData();
+  };
+
   // A page request got through again: push what was queued meanwhile.
   watch(
     () => offlineState.online,
     (now, before) => {
       if (now && !before) {
         rememberOnline(true);
-        // Send what was queued; a full download only when one is due (or the
-        // last one failed), so a flapping connection does not start one each time.
-        sync(snapshotFailures > 0);
-        // Pages shown from the device copy load the current data again.
-        refreshNuxtData();
+        sync(); // send what was queued
+        recover();
       }
     }
   );

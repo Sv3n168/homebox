@@ -236,6 +236,8 @@ export interface EntEntity {
   name: string;
   /** Notes holds the value of the "notes" field. */
   notes: string;
+  /** NotifyWarrantyExpiration holds the value of the "notify_warranty_expiration" field. */
+  notify_warranty_expiration: boolean;
   /** PurchaseDate holds the value of the "purchase_date" field. */
   purchase_date: Date | string;
   /** PurchaseFrom holds the value of the "purchase_from" field. */
@@ -374,6 +376,8 @@ export interface EntEntityTemplateEdges {
 }
 
 export interface EntEntityType {
+  /** Color holds the value of the "color" field. */
+  color: string;
   /** CreatedAt holds the value of the "created_at" field. */
   created_at: string;
   /** Description holds the value of the "description" field. */
@@ -435,6 +439,64 @@ export interface EntExport {
 export interface EntExportEdges {
   /** Group holds the value of the group edge. */
   group: EntGroup;
+}
+
+export interface EntFederatedCredential {
+  /** Audience holds the value of the "audience" field. */
+  audience: string;
+  /** ClaimConditions holds the value of the "claim_conditions" field. */
+  claim_conditions: Record<string, string>;
+  /** CreatedAt holds the value of the "created_at" field. */
+  created_at: string;
+  /**
+   * Edges holds the relations/edges for other nodes in the graph.
+   * The values are being populated by the FederatedCredentialQuery when eager-loading is set.
+   */
+  edges: EntFederatedCredentialEdges;
+  /** ID of the ent. */
+  id: string;
+  /** Issuer holds the value of the "issuer" field. */
+  issuer: string;
+  /** LastUsedAt holds the value of the "last_used_at" field. */
+  last_used_at: string;
+  /** Name holds the value of the "name" field. */
+  name: string;
+  /** Subject holds the value of the "subject" field. */
+  subject: string;
+  /** UpdatedAt holds the value of the "updated_at" field. */
+  updated_at: string;
+  /** UserID holds the value of the "user_id" field. */
+  user_id: string;
+}
+
+export interface EntFederatedCredentialEdges {
+  /** Tokens holds the value of the tokens edge. */
+  tokens: EntFederatedToken[];
+  /** User holds the value of the user edge. */
+  user: EntUser;
+}
+
+export interface EntFederatedToken {
+  /** CreatedAt holds the value of the "created_at" field. */
+  created_at: string;
+  /** CredentialID holds the value of the "credential_id" field. */
+  credential_id: string;
+  /**
+   * Edges holds the relations/edges for other nodes in the graph.
+   * The values are being populated by the FederatedTokenQuery when eager-loading is set.
+   */
+  edges: EntFederatedTokenEdges;
+  /** ExpiresAt holds the value of the "expires_at" field. */
+  expires_at: string;
+  /** ID of the ent. */
+  id: string;
+  /** UpdatedAt holds the value of the "updated_at" field. */
+  updated_at: string;
+}
+
+export interface EntFederatedTokenEdges {
+  /** Credential holds the value of the credential edge. */
+  credential: EntFederatedCredential;
 }
 
 export interface EntGroup {
@@ -740,6 +802,8 @@ export interface EntUserEdges {
   api_keys: EntAPIKey[];
   /** AuthTokens holds the value of the auth_tokens edge. */
   auth_tokens: EntAuthTokens[];
+  /** FederatedCredentials holds the value of the federated_credentials edge. */
+  federated_credentials: EntFederatedCredential[];
   /** Groups holds the value of the groups edge. */
   groups: EntGroup[];
   /** LabelTemplates holds the value of the label_templates edge. */
@@ -883,6 +947,7 @@ export interface APIKeyOut {
 
 export interface BarcodeProduct {
   barcode: string;
+  fields?: EntityFieldData[] | null;
   imageBase64: string;
   imageURL: string;
   item: EntityCreate;
@@ -905,6 +970,7 @@ export interface EntityCreate {
   /** @maxLength 1000 */
   description: string;
   entityTypeId?: string | null;
+  fields?: EntityFieldData[] | null;
   /** Only needed when ParentID is another item and this lives elsewhere (#1688). */
   locationId?: string | null;
   /** @maxLength 255 */
@@ -988,7 +1054,7 @@ export interface EntityOut {
   name: string;
   /** Extras */
   notes: string;
-  /** Edges */
+  notifyWarrantyExpiration: boolean;
   parent?: EntitySummary | null;
   /** Purchase */
   purchaseDate: Date | string;
@@ -1046,6 +1112,12 @@ export interface EntitySummary {
   lentReturnDate: Date | string;
   /** Lending — part of the summary so lists can badge lent entities. */
   lentTo: string;
+  /**
+   * Location is set only when this entity has its own location, i.e. it is
+   * stored somewhere other than its parent item. Unlike EntityOut.Location
+   * it is not resolved, which would cost an ancestor walk per row.
+   */
+  location?: EntitySummary | null;
   name: string;
   /** Edges */
   parent?: EntitySummary | null;
@@ -1165,18 +1237,20 @@ export interface EntityTemplateUpdate {
 }
 
 export interface EntityTypeCreate {
+  color?: string | null;
   defaultTemplateId: string;
-  icon: string;
+  icon?: string | null;
   isLocation: boolean;
   name: string;
 }
 
 export interface EntityTypeSummary {
+  color?: string | null;
   createdAt: Date | string;
   defaultTemplate: EntityTemplateSummary;
   defaultTemplateId: string;
   description: string;
-  icon: string;
+  icon?: string | null;
   id: string;
   isLocation: boolean;
   name: string;
@@ -1184,8 +1258,9 @@ export interface EntityTypeSummary {
 }
 
 export interface EntityTypeUpdate {
+  color?: string | null;
   defaultTemplateId: string;
-  icon: string;
+  icon?: string | null;
   id: string;
   isLocation: boolean;
   name: string;
@@ -1221,6 +1296,7 @@ export interface EntityUpdate {
   name: string;
   /** Extras */
   notes: string;
+  notifyWarrantyExpiration: boolean;
   parentId?: string | null;
   /** Purchase */
   purchaseDate: Date | string;
@@ -1259,6 +1335,46 @@ export interface ExportOut {
   sizeBytes: number;
   status: string;
   updatedAt: Date | string;
+}
+
+export interface FederatedCredentialCreate {
+  /**
+   * @minLength 1
+   * @maxLength 1024
+   */
+  audience: string;
+  /**
+   * ClaimConditions are extra claims the token must carry, each compared
+   * exactly against its string value, e.g. {"environment": "production"}.
+   */
+  claimConditions: Record<string, string>;
+  /**
+   * @minLength 1
+   * @maxLength 2048
+   */
+  issuer: string;
+  /**
+   * @minLength 1
+   * @maxLength 255
+   */
+  name: string;
+  /**
+   * @minLength 1
+   * @maxLength 1024
+   */
+  subject: string;
+}
+
+export interface FederatedCredentialOut {
+  audience: string;
+  claimConditions: Record<string, string>;
+  createdAt: Date | string;
+  id: string;
+  issuer: string;
+  lastUsedAt?: string | null;
+  name: string;
+  subject: string;
+  userId: string;
 }
 
 export interface Group {
@@ -1571,8 +1687,21 @@ export interface TotalsByOrganizer {
   total: number;
 }
 
+export interface TrashEntry {
+  deletedAt: string;
+  entityCount: number;
+  id: string;
+  isLocation: boolean;
+  name: string;
+  parentName: string;
+  purgeAt: string;
+  rootId: string;
+}
+
 export interface TreeItem {
   children: TreeItem[];
+  color?: string | null;
+  icon?: string | null;
   id: string;
   name: string;
   type: string;
@@ -1582,6 +1711,7 @@ export interface UserOut {
   defaultGroupId: string;
   email: string;
   groupIds: string[];
+  hasPassword: boolean;
   id: string;
   isSuperuser: boolean;
   name: string;
@@ -1626,6 +1756,13 @@ export interface UserRegistration {
   token: string;
 }
 
+export interface WorkloadIdentityConfigOut {
+  allowedIssuers: string[];
+  enabled: boolean;
+  /** MaxTokenLifetimeSeconds is the longest an exchanged token can live. */
+  maxTokenLifetimeSeconds: number;
+}
+
 export interface APISummary {
   allowRegistration: boolean;
   build: Build;
@@ -1667,7 +1804,12 @@ export interface EntityTemplateCreateItemRequest {
    * precedence; when empty the repository falls back to the group's default.
    */
   entityTypeId: string;
+  fields?: EntityFieldData[] | null;
   locationId?: string | null;
+  /** @maxLength 255 */
+  manufacturer?: string | null;
+  /** @maxLength 255 */
+  modelNumber?: string | null;
   /**
    * @minLength 1
    * @maxLength 255
@@ -1795,11 +1937,20 @@ export interface LoginForm {
   username: string;
 }
 
+export interface OIDCLinkStartOut {
+  authUrl: string;
+}
+
+export interface OIDCPasswordConfirm {
+  password: string;
+}
+
 export interface OIDCStatus {
   allowLocal: boolean;
   autoRedirect: boolean;
   buttonText: string;
   enabled: boolean;
+  initialized: boolean;
 }
 
 export interface ResetPasswordRequest {
@@ -1817,10 +1968,25 @@ export interface TelemetryStatus {
   enabled: boolean;
 }
 
+export interface TokenExchangeResponse {
+  access_token: string;
+  expires_in: number;
+  issued_token_type: string;
+  token_type: string;
+}
+
 export interface TokenResponse {
   attachmentToken: string;
   expiresAt: Date | string;
   token: string;
+}
+
+export interface TrashEmptyResult {
+  deleted: number;
+}
+
+export interface TrashRestoreResult {
+  id: string;
 }
 
 export interface WipeInventoryOptions {

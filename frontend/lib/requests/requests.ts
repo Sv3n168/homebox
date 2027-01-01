@@ -22,6 +22,7 @@ export type RequestArgs<T> = {
   url: string;
   body?: T;
   data?: FormData;
+  signal?: AbortSignal;
   headers?: Record<string, string>;
 };
 
@@ -225,6 +226,7 @@ export class Requests {
   ): Promise<TResponse<T>> {
     const payload: RequestInit = {
       method,
+      ...(rargs.signal ? { signal: rargs.signal } : {}),
       headers: {
         ...rargs.headers,
         ...this.headers,

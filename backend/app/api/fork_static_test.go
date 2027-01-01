@@ -28,7 +28,7 @@ func TestStaticCacheControl(t *testing.T) {
 }
 
 func TestMissingBuildAssetIs404(t *testing.T) {
-	handler := notFoundHandler()
+	handler := notFoundHandler(public, "/")
 
 	rec := httptest.NewRecorder()
 	if err := handler(rec, httptest.NewRequest(http.MethodGet, "/_nuxt/gone-after-update.js", nil)); err != nil {

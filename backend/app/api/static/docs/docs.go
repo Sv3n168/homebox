@@ -295,6 +295,16 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "collectionFormat": "multi",
+                        "description": "parent item IDs; matches direct children wherever they are stored",
+                        "name": "parentItemIds",
+                        "in": "query"
+                    },
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "collectionFormat": "multi",
                         "description": "entity type IDs; when provided this filter takes precedence over isLocation",
                         "name": "entityTypeIds",
                         "in": "query"
@@ -557,6 +567,7 @@ const docTemplate = `{
                         "Bearer": []
                     }
                 ],
+                "description": "Send a complete update payload. A name-only PUT can cause data loss.\nOmitting fields or tagIds removes all custom fields or tags, respectively.\nKeep each existing custom field's id. Omitting assetId resets the asset ID.\nOmitting parentId can unparent the entity. Omitting entityTypeId keeps its current type.",
                 "produces": [
                     "application/json"
                 ],
@@ -625,6 +636,7 @@ const docTemplate = `{
                         "Bearer": []
                     }
                 ],
+                "description": "Update quantity, parentId, locationId, entityTypeId or tagIds.\nPATCH leaves custom fields untouched. To rename an entity, change its\npurchase price or edit custom fields, use GET followed by a complete PUT.",
                 "produces": [
                     "application/json"
                 ],
@@ -3173,6 +3185,115 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/trash": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Trash"
+                ],
+                "summary": "List the recycle bin (deleted items and locations, kept 30 days)",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/repo.TrashEntry"
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Trash"
+                ],
+                "summary": "Empty the recycle bin",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/v1.TrashEmptyResult"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/trash/{id}": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "tags": [
+                    "Trash"
+                ],
+                "summary": "Delete a recycle bin entry for good",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Trash entry ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    }
+                }
+            }
+        },
+        "/v1/trash/{id}/restore": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Trash"
+                ],
+                "summary": "Restore a recycle bin entry",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Trash entry ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/v1.TrashRestoreResult"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/users/change-password": {
             "put": {
                 "security": [
@@ -3661,6 +3782,189 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/users/self/federated-credentials": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User"
+                ],
+                "summary": "List Federated Credentials",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/repo.FederatedCredentialOut"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User"
+                ],
+                "summary": "Create Federated Credential",
+                "parameters": [
+                    {
+                        "description": "Federated Credential Data",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/repo.FederatedCredentialCreate"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/repo.FederatedCredentialOut"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/users/self/federated-credentials/config": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User"
+                ],
+                "summary": "Get Workload Identity Settings",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/services.WorkloadIdentityConfigOut"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/users/self/federated-credentials/{id}": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "tags": [
+                    "User"
+                ],
+                "summary": "Delete Federated Credential",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Federated Credential ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    }
+                }
+            }
+        },
+        "/v1/users/self/oidc/link": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Confirms the current password and starts an OIDC flow whose callback links the returned identity to the signed-in account.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User"
+                ],
+                "summary": "Start linking an SSO identity",
+                "parameters": [
+                    {
+                        "description": "Current password",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/v1.OIDCPasswordConfirm"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/v1.OIDCLinkStartOut"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/users/self/oidc/unlink": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Confirms the current password and removes the OIDC identity linked to the signed-in account.",
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User"
+                ],
+                "summary": "Unlink the SSO identity",
+                "parameters": [
+                    {
+                        "description": "Current password",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/v1.OIDCPasswordConfirm"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    }
+                }
+            }
+        },
         "/v1/users/self/settings": {
             "get": {
                 "security": [
@@ -3740,6 +4044,59 @@ const docTemplate = `{
                                     }
                                 }
                             ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/users/token-exchange": {
+            "post": {
+                "description": "Workload identity federation (RFC 8693 token exchange). Send a JWT from an\nissuer the server trusts, plus the ID of a federated credential, as\napplication/x-www-form-urlencoded or JSON. If the token matches the\ncredential, a short-lived bearer token acting as the credential's owner is\nreturned. Errors use the OAuth error shape, e.g. {\"error\": \"invalid_grant\"}.",
+                "consumes": [
+                    "application/x-www-form-urlencoded",
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Authentication"
+                ],
+                "summary": "Exchange A Workload Token",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "urn:ietf:params:oauth:grant-type:token-exchange",
+                        "name": "grant_type",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The workload's JWT",
+                        "name": "subject_token",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "urn:ietf:params:oauth:token-type:jwt (default) or urn:ietf:params:oauth:token-type:id_token",
+                        "name": "subject_token_type",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Federated credential ID",
+                        "name": "client_id",
+                        "in": "formData",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/v1.TokenExchangeResponse"
                         }
                     }
                 }
@@ -4093,6 +4450,10 @@ const docTemplate = `{
                     "description": "Notes holds the value of the \"notes\" field.",
                     "type": "string"
                 },
+                "notify_warranty_expiration": {
+                    "description": "NotifyWarrantyExpiration holds the value of the \"notify_warranty_expiration\" field.",
+                    "type": "boolean"
+                },
                 "purchase_date": {
                     "description": "PurchaseDate holds the value of the \"purchase_date\" field.",
                     "type": "string"
@@ -4415,6 +4776,10 @@ const docTemplate = `{
         "ent.EntityType": {
             "type": "object",
             "properties": {
+                "color": {
+                    "description": "Color holds the value of the \"color\" field.",
+                    "type": "string"
+                },
                 "created_at": {
                     "description": "CreatedAt holds the value of the \"created_at\" field.",
                     "type": "string"
@@ -4550,6 +4915,128 @@ const docTemplate = `{
                     "allOf": [
                         {
                             "$ref": "#/definitions/ent.Group"
+                        }
+                    ]
+                }
+            }
+        },
+        "ent.FederatedCredential": {
+            "type": "object",
+            "properties": {
+                "audience": {
+                    "description": "Audience holds the value of the \"audience\" field.",
+                    "type": "string"
+                },
+                "claim_conditions": {
+                    "description": "ClaimConditions holds the value of the \"claim_conditions\" field.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "created_at": {
+                    "description": "CreatedAt holds the value of the \"created_at\" field.",
+                    "type": "string"
+                },
+                "edges": {
+                    "description": "Edges holds the relations/edges for other nodes in the graph.\nThe values are being populated by the FederatedCredentialQuery when eager-loading is set.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/ent.FederatedCredentialEdges"
+                        }
+                    ]
+                },
+                "id": {
+                    "description": "ID of the ent.",
+                    "type": "string"
+                },
+                "issuer": {
+                    "description": "Issuer holds the value of the \"issuer\" field.",
+                    "type": "string"
+                },
+                "last_used_at": {
+                    "description": "LastUsedAt holds the value of the \"last_used_at\" field.",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "Name holds the value of the \"name\" field.",
+                    "type": "string"
+                },
+                "subject": {
+                    "description": "Subject holds the value of the \"subject\" field.",
+                    "type": "string"
+                },
+                "updated_at": {
+                    "description": "UpdatedAt holds the value of the \"updated_at\" field.",
+                    "type": "string"
+                },
+                "user_id": {
+                    "description": "UserID holds the value of the \"user_id\" field.",
+                    "type": "string"
+                }
+            }
+        },
+        "ent.FederatedCredentialEdges": {
+            "type": "object",
+            "properties": {
+                "tokens": {
+                    "description": "Tokens holds the value of the tokens edge.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ent.FederatedToken"
+                    }
+                },
+                "user": {
+                    "description": "User holds the value of the user edge.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/ent.User"
+                        }
+                    ]
+                }
+            }
+        },
+        "ent.FederatedToken": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "description": "CreatedAt holds the value of the \"created_at\" field.",
+                    "type": "string"
+                },
+                "credential_id": {
+                    "description": "CredentialID holds the value of the \"credential_id\" field.",
+                    "type": "string"
+                },
+                "edges": {
+                    "description": "Edges holds the relations/edges for other nodes in the graph.\nThe values are being populated by the FederatedTokenQuery when eager-loading is set.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/ent.FederatedTokenEdges"
+                        }
+                    ]
+                },
+                "expires_at": {
+                    "description": "ExpiresAt holds the value of the \"expires_at\" field.",
+                    "type": "string"
+                },
+                "id": {
+                    "description": "ID of the ent.",
+                    "type": "string"
+                },
+                "updated_at": {
+                    "description": "UpdatedAt holds the value of the \"updated_at\" field.",
+                    "type": "string"
+                }
+            }
+        },
+        "ent.FederatedTokenEdges": {
+            "type": "object",
+            "properties": {
+                "credential": {
+                    "description": "Credential holds the value of the credential edge.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/ent.FederatedCredential"
                         }
                     ]
                 }
@@ -5225,6 +5712,13 @@ const docTemplate = `{
                         "$ref": "#/definitions/ent.AuthTokens"
                     }
                 },
+                "federated_credentials": {
+                    "description": "FederatedCredentials holds the value of the federated_credentials edge.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ent.FederatedCredential"
+                    }
+                },
                 "groups": {
                     "description": "Groups holds the value of the groups edge.",
                     "type": "array",
@@ -5598,6 +6092,14 @@ const docTemplate = `{
                 "barcode": {
                     "type": "string"
                 },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/repo.EntityFieldData"
+                    },
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
                 "imageBase64": {
                     "type": "string"
                 },
@@ -5655,6 +6157,14 @@ const docTemplate = `{
                     "x-nullable": true,
                     "x-omitempty": true
                 },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/repo.EntityFieldData"
+                    },
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
                 "locationId": {
                     "description": "Only needed when ParentID is another item and this lives elsewhere (#1688).",
                     "type": "string",
@@ -5697,6 +6207,9 @@ const docTemplate = `{
         },
         "repo.EntityFieldData": {
             "type": "object",
+            "required": [
+                "name"
+            ],
             "properties": {
                 "booleanValue": {
                     "type": "boolean"
@@ -5858,8 +6371,10 @@ const docTemplate = `{
                     "description": "Extras",
                     "type": "string"
                 },
+                "notifyWarrantyExpiration": {
+                    "type": "boolean"
+                },
                 "parent": {
-                    "description": "Edges",
                     "allOf": [
                         {
                             "$ref": "#/definitions/repo.EntitySummary"
@@ -6045,6 +6560,16 @@ const docTemplate = `{
                 "lentTo": {
                     "description": "Lending — part of the summary so lists can badge lent entities.",
                     "type": "string"
+                },
+                "location": {
+                    "description": "Location is set only when this entity has its own location, i.e. it is\nstored somewhere other than its parent item. Unlike EntityOut.Location\nit is not resolved, which would cost an ancestor walk per row.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/repo.EntitySummary"
+                        }
+                    ],
+                    "x-nullable": true,
+                    "x-omitempty": true
                 },
                 "name": {
                     "type": "string"
@@ -6362,11 +6887,18 @@ const docTemplate = `{
         "repo.EntityTypeCreate": {
             "type": "object",
             "properties": {
+                "color": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
                 "defaultTemplateId": {
                     "type": "string"
                 },
                 "icon": {
-                    "type": "string"
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
                 },
                 "isLocation": {
                     "type": "boolean"
@@ -6379,6 +6911,11 @@ const docTemplate = `{
         "repo.EntityTypeSummary": {
             "type": "object",
             "properties": {
+                "color": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
                 "createdAt": {
                     "type": "string"
                 },
@@ -6392,7 +6929,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "icon": {
-                    "type": "string"
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
                 },
                 "id": {
                     "type": "string"
@@ -6411,11 +6950,18 @@ const docTemplate = `{
         "repo.EntityTypeUpdate": {
             "type": "object",
             "properties": {
+                "color": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
                 "defaultTemplateId": {
                     "type": "string"
                 },
                 "icon": {
-                    "type": "string"
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
                 },
                 "id": {
                     "type": "string"
@@ -6496,6 +7042,9 @@ const docTemplate = `{
                 "notes": {
                     "description": "Extras",
                     "type": "string"
+                },
+                "notifyWarrantyExpiration": {
+                    "type": "boolean"
                 },
                 "parentId": {
                     "type": "string",
@@ -6588,6 +7137,80 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "repo.FederatedCredentialCreate": {
+            "type": "object",
+            "required": [
+                "audience",
+                "issuer",
+                "name",
+                "subject"
+            ],
+            "properties": {
+                "audience": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "minLength": 1
+                },
+                "claimConditions": {
+                    "description": "ClaimConditions are extra claims the token must carry, each compared\nexactly against its string value, e.g. {\"environment\": \"production\"}.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "issuer": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "minLength": 1
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "minLength": 1
+                },
+                "subject": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "minLength": 1
+                }
+            }
+        },
+        "repo.FederatedCredentialOut": {
+            "type": "object",
+            "properties": {
+                "audience": {
+                    "type": "string"
+                },
+                "claimConditions": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "issuer": {
+                    "type": "string"
+                },
+                "lastUsedAt": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "name": {
+                    "type": "string"
+                },
+                "subject": {
+                    "type": "string"
+                },
+                "userId": {
                     "type": "string"
                 }
             }
@@ -7358,6 +7981,35 @@ const docTemplate = `{
                 }
             }
         },
+        "repo.TrashEntry": {
+            "type": "object",
+            "properties": {
+                "deletedAt": {
+                    "type": "string"
+                },
+                "entityCount": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "isLocation": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "parentName": {
+                    "type": "string"
+                },
+                "purgeAt": {
+                    "type": "string"
+                },
+                "rootId": {
+                    "type": "string"
+                }
+            }
+        },
         "repo.TreeItem": {
             "type": "object",
             "properties": {
@@ -7366,6 +8018,16 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/repo.TreeItem"
                     }
+                },
+                "color": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
+                "icon": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
                 },
                 "id": {
                     "type": "string"
@@ -7392,6 +8054,9 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "hasPassword": {
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "string"
@@ -7497,6 +8162,24 @@ const docTemplate = `{
                 },
                 "token": {
                     "type": "string"
+                }
+            }
+        },
+        "services.WorkloadIdentityConfigOut": {
+            "type": "object",
+            "properties": {
+                "allowedIssuers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "maxTokenLifetimeSeconds": {
+                    "description": "MaxTokenLifetimeSeconds is the longest an exchanged token can live.",
+                    "type": "integer"
                 }
             }
         },
@@ -7628,8 +8311,28 @@ const docTemplate = `{
                     "description": "EntityTypeID is the entity type selected by the user. When set it takes\nprecedence; when empty the repository falls back to the group's default.",
                     "type": "string"
                 },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/repo.EntityFieldData"
+                    },
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
                 "locationId": {
                     "type": "string",
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
+                "manufacturer": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "x-nullable": true,
+                    "x-omitempty": true
+                },
+                "modelNumber": {
+                    "type": "string",
+                    "maxLength": 255,
                     "x-nullable": true,
                     "x-omitempty": true
                 },
@@ -7911,6 +8614,22 @@ const docTemplate = `{
                 }
             }
         },
+        "v1.OIDCLinkStartOut": {
+            "type": "object",
+            "properties": {
+                "authUrl": {
+                    "type": "string"
+                }
+            }
+        },
+        "v1.OIDCPasswordConfirm": {
+            "type": "object",
+            "properties": {
+                "password": {
+                    "type": "string"
+                }
+            }
+        },
         "v1.OIDCStatus": {
             "type": "object",
             "properties": {
@@ -7924,6 +8643,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "enabled": {
+                    "type": "boolean"
+                },
+                "initialized": {
                     "type": "boolean"
                 }
             }
@@ -7964,6 +8686,23 @@ const docTemplate = `{
                 }
             }
         },
+        "v1.TokenExchangeResponse": {
+            "type": "object",
+            "properties": {
+                "access_token": {
+                    "type": "string"
+                },
+                "expires_in": {
+                    "type": "integer"
+                },
+                "issued_token_type": {
+                    "type": "string"
+                },
+                "token_type": {
+                    "type": "string"
+                }
+            }
+        },
         "v1.TokenResponse": {
             "type": "object",
             "properties": {
@@ -7974,6 +8713,22 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "token": {
+                    "type": "string"
+                }
+            }
+        },
+        "v1.TrashEmptyResult": {
+            "type": "object",
+            "properties": {
+                "deleted": {
+                    "type": "integer"
+                }
+            }
+        },
+        "v1.TrashRestoreResult": {
+            "type": "object",
+            "properties": {
+                "id": {
                     "type": "string"
                 }
             }

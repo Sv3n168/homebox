@@ -15,6 +15,7 @@ import { trace, context, propagation, SpanKind, SpanStatusCode } from "@opentele
 import { ExportResultCode } from "@opentelemetry/core";
 import { AccessRedirectError, accessFetch } from "../requests/access";
 import type { ExportResult } from "@opentelemetry/core";
+import { route } from "~~/lib/api/base/urls";
 
 // Types for the telemetry configuration
 export interface OTelConfig {
@@ -188,7 +189,7 @@ export function initializeOTel(config: Partial<OTelConfig> = {}): void {
   });
 
   // Configure exporter - always use backend proxy for authentication
-  const exporter: SpanExporter = new BackendProxyExporter("/api/v1/telemetry", finalConfig.debug);
+  const exporter: SpanExporter = new BackendProxyExporter(route("/telemetry"), finalConfig.debug);
 
   // Use batch processor for better performance
   const batchProcessor = new BatchSpanProcessor(exporter);
