@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import type { TreeItem } from "~~/lib/api/types/data-contracts";
+  import { compareNames } from "~~/lib/places/sort";
   import LocationTreeNode from "./Node.vue";
   import { Button } from "~~/components/ui/button";
   import { useDialog } from "~/components/ui/dialog-provider";
@@ -15,11 +16,9 @@
 
   const props = defineProps<Props>();
 
-  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
   const sortedLocs = computed(() => {
     const list = props.locs ?? [];
-    return [...list].sort((a, b) => collator.compare(a.name, b.name));
+    return [...list].sort((a, b) => compareNames(a.name, b.name));
   });
 </script>
 

@@ -282,6 +282,30 @@ test.describe("Fork features", () => {
     await expect.poll(async () => (await a.get(lamp.id)).parent?.id ?? null).toBeNull();
   });
 
+  test("sub-locations can be sorted and the choice is remembered", async ({ page, request }) => {
+    const a = await api(request);
+    const cellar = await a.create({ name: `Cellar ${uid()}`, entityTypeId: a.locationType });
+    for (const name of ["🎁 Box 10 / Gifts", "🧺 Box 1 / Household", "🛢️Box 2 / Paint"]) {
+      await a.create({ name, entityTypeId: a.locationType, parentId: cellar.id });
+    }
+
+    await login(page, request);
+    await page.goto(`/location/${cellar.id}`);
+    const cards = page.locator('a[href^="/location/"]').filter({ hasText: /Box \d+/ });
+    // By default by name: the emoji does not count, 2 comes before 10.
+    await expect(cards).toHaveText([/Box 1 /, /Box 2 /, /Box 10 /]);
+
+    await page.getByTestId("location-sort").click();
+    await page.getByRole("option", { name: "Newest first" }).click();
+    await expect(cards).toHaveText([/Box 2 /, /Box 1 /, /Box 10 /]);
+    await page.getByTestId("location-sort").click();
+    await page.getByRole("option", { name: "Name Z–A" }).click();
+    await expect(cards).toHaveText([/Box 10 /, /Box 2 /, /Box 1 /]);
+
+    await page.reload();
+    await expect(cards).toHaveText([/Box 10 /, /Box 2 /, /Box 1 /]);
+  });
+
   test("places with sub-locations list them first and fold their own items", async ({ page, request }) => {
     const a = await api(request);
     const id = uid();

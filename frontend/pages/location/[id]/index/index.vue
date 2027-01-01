@@ -50,6 +50,8 @@
   import ItemAttachmentsList from "~/components/Item/AttachmentsList.vue";
   import ItemImageDialog from "~/components/Item/ImageDialog.vue";
   import LocationCard from "~/components/Location/Card.vue";
+  import LocationSortSelect from "~/components/Location/SortSelect.vue";
+  import { sortLocations } from "~~/lib/places/sort";
   import TagChip from "~/components/Tag/Chip.vue";
 
   definePageMeta({
@@ -228,6 +230,8 @@
   });
 
   const hasChildren = computed(() => (location.value?.children?.length ?? 0) > 0);
+  const locationSort = useLocationSort();
+  const sortedChildren = computed(() => sortLocations(location.value?.children ?? [], locationSort.value));
   // Remembered per device; folded by default.
   const directItemsOpen = useLocalStorage("homebox/location/direct-items-open", false);
 
@@ -436,9 +440,12 @@
 
       <!-- Child locations -->
       <section v-if="location && hasChildren" class="mt-6">
-        <BaseSectionHeader class="mb-5"> {{ $t("locations.child_locations") }} </BaseSectionHeader>
+        <BaseSectionHeader class="mb-5">
+          {{ $t("locations.child_locations") }}
+          <LocationSortSelect v-if="sortedChildren.length > 1" />
+        </BaseSectionHeader>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <LocationCard v-for="child in location.children" :key="child.id" :location="child" />
+          <LocationCard v-for="child in sortedChildren" :key="child.id" :location="child" />
         </div>
       </section>
 

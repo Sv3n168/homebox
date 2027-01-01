@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { useTreeState } from "./tree-state";
   import type { TreeItem } from "~~/lib/api/types/data-contracts";
+  import { compareNames } from "~~/lib/places/sort";
   import MdiChevronRight from "~icons/mdi/chevron-right";
   import MdiMapMarker from "~icons/mdi/map-marker";
   import MdiPackageVariant from "~icons/mdi/package-variant";
@@ -21,8 +22,6 @@
 
   const state = useTreeState(props.treeId);
 
-  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
   const filteredChildren = computed(() => {
     const children = props.item.children ?? [];
 
@@ -34,7 +33,7 @@
   });
 
   const sortedChildren = computed(() => {
-    return [...filteredChildren.value].sort((a, b) => collator.compare(a.name, b.name));
+    return [...filteredChildren.value].sort((a, b) => compareNames(a.name, b.name));
   });
 
   const hasChildren = computed(() => filteredChildren.value.length > 0);
